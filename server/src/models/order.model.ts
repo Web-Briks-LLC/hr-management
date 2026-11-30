@@ -129,6 +129,7 @@ const orderSchema = new Schema<IOrder>(
             },
         ],
         requiredSteps: [orderRequiredStepSchema],
+        imageRegistryLocked: { type: Boolean, default: false },
 
         returnFileFormat: {
             type: Schema.Types.ObjectId,

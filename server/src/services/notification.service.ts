@@ -1,5 +1,6 @@
 import NotificationModel from "../models/notification.model.js";
 import { Types } from "mongoose";
+import { emitToUser } from "../socket.js";
 
 // Create a notification for a single user
 const createNotification = async (data: {
@@ -12,7 +13,8 @@ const createNotification = async (data: {
         | "attendance"
         | "shift"
         | "announcement"
-        | "earning";
+        | "earning"
+        | "production";
     priority?: "low" | "medium" | "high" | "urgent";
     resourceType?:
         | "overtime"
@@ -20,7 +22,8 @@ const createNotification = async (data: {
         | "staff"
         | "attendance"
         | "shift"
-        | "earning";
+        | "earning"
+        | "production";
     resourceId?: Types.ObjectId | string;
     actionUrl?: string;
     actionLabel?: string;
@@ -44,7 +47,10 @@ const createNotification = async (data: {
     if (data.actionLabel) payload.actionLabel = data.actionLabel;
     if (data.createdBy) payload.createdBy = new Types.ObjectId(data.createdBy);
 
-    const notification = await NotificationModel.create(payload);
+    const notification = new NotificationModel(payload);
+    await notification.save();
+
+    emitToUser(String(data.userId), "notification:new", notification.toObject());
 
     return notification;
 };
@@ -138,6 +144,18 @@ const deleteAllNotifications = async (userId: string) => {
     });
 
     return result;
+};
+
+const getProductionRequesters = async (orderId: string) => {
+    const notifications = await NotificationModel.find({
+        type: 'production',
+        resourceType: 'production',
+        resourceId: new Types.ObjectId(orderId),
+        title: 'Work is ready for QC review',
+        createdBy: { $exists: true },
+    }).select('createdBy').lean();
+
+    return [...new Set(notifications.map((notification) => String(notification.createdBy)))];
 };
 
 // ============================================
@@ -387,6 +405,7 @@ export default {
     markAllAsRead,
     deleteNotification,
     deleteAllNotifications,
+    getProductionRequesters,
     // Helper functions
     notifyOvertimeStatus,
     notifyShiftAssignment,

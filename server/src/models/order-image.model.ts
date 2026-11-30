@@ -71,7 +71,6 @@ const orderImageSchema = new Schema<IOrderImage>(
         imageName: {
             type: String,
             required: true,
-            trim: true,
         },
         status: {
             type: String,

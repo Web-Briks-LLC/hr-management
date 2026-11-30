@@ -57,6 +57,7 @@ const NotificationItem = ({ notification }: { notification: ApiNotification }) =
             case 'attendance': return 'text-purple-600';
             case 'announcement': return 'text-gray-600';
             case 'earning': return 'text-emerald-600';
+            case 'production': return 'text-indigo-600';
             default: return 'text-gray-600';
         }
     };
@@ -211,7 +212,7 @@ export default function NotificationBell() {
     }, [loadMore]);
 
     const handleMarkAllAsRead = async () => {
-        await markAllAsRead({});
+        await markAllAsRead();
     };
 
     const unreadCount = countData?.count || 0;

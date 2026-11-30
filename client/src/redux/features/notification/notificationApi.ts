@@ -11,7 +11,8 @@ export interface Notification {
         | "attendance"
         | "shift"
         | "announcement"
-        | "earning";
+        | "earning"
+        | "production";
     priority: "low" | "medium" | "high" | "urgent";
     resourceType?:
         | "overtime"
@@ -62,7 +63,7 @@ export const notificationApi = apiSlice.injectEndpoints({
             }),
             invalidatesTags: ['Notification'],
         }),
-        markAllAsRead: builder.mutation<{ modifiedCount: number }, any>({
+        markAllAsRead: builder.mutation<{ modifiedCount: number }, void>({
             query: () => ({
                 url: '/notifications/read-all',
                 method: 'POST',

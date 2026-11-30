@@ -5,12 +5,14 @@ import app from "./app.js";
 import schedulerService from "./services/scheduler.service.js";
 import { initSocket } from "./socket.js";
 import "./models/user.model.js";
+import { ensureDefaultPermissionAssignments } from './services/permission.service.js';
 
 const { port, mongo_uri } = envConfig;
 
 async function Server() {
     try {
         await connect(mongo_uri);
+        await ensureDefaultPermissionAssignments();
 
         console.log("Connected to database successfully.");
 

@@ -90,6 +90,7 @@ export const finishWorkSessionSchema = z.object({
         .array(z.string().min(1, 'Step name cannot be empty'))
         .min(1, 'Select at least one completed step'),
     notes: z.string().max(1000).optional(),
+    qcCompleted: z.boolean().optional(),
 });
 
 export const cancelWorkSessionSchema = z.object({

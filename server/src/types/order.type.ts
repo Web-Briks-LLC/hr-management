@@ -47,6 +47,7 @@ export interface IOrder extends Document {
     totalPrice: number;
     services: Types.ObjectId[];
     requiredSteps?: IOrderRequiredStep[];
+    imageRegistryLocked?: boolean;
     returnFileFormat: Types.ObjectId;
     instruction?: string;
     status: OrderStatus;

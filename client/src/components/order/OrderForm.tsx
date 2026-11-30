@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { format } from 'date-fns';
-import { createOrderSchema } from '@/validators/order.validator';
+import { createOrderSchema, updateOrderSchema } from '@/validators/order.validator';
 import {
     useGetServicesQuery,
     useCreateServiceMutation,
+    useUpdateServiceMutation,
 } from '@/redux/features/service/serviceApi';
 import {
     useGetReturnFileFormatsQuery,
@@ -59,6 +60,7 @@ import {
     ListChecks,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { isImageFile } from '@/lib/image-file';
 import { toast } from 'sonner';
 import { DatePicker } from '@/components/shared/DatePicker';
 import { DateTimePicker } from '@/components/shared/DateTimePicker';
@@ -86,6 +88,8 @@ export interface OrderFormData {
     priority: OrderPriority;
     contactPersonId?: string;
     notes?: string;
+    imageNames?: string[];
+    imageRegistryLocked?: boolean;
 }
 
 interface OrderFormProps {
@@ -97,6 +101,17 @@ interface OrderFormProps {
     isTelemarketer?: boolean;
     isAdmin?: boolean;
 }
+
+const selectionsFor = (requiredSteps?: IOrderRequiredStep[]) => {
+    const grouped: Record<string, Set<string>> = {};
+    requiredSteps?.forEach((step) => {
+        if (!step.serviceId) return;
+        const serviceId = String(step.serviceId);
+        if (!grouped[serviceId]) grouped[serviceId] = new Set();
+        grouped[serviceId].add(step.stepId || step.code);
+    });
+    return grouped;
+};
 
 export function OrderForm({
     formId,
@@ -118,6 +133,7 @@ export function OrderForm({
     const [imageQuantity, setImageQuantity] = useState<number>(
         defaultValues?.imageQuantity !== undefined ? defaultValues.imageQuantity : 1,
     );
+    const lockedRegistry = !!defaultValues?.imageRegistryLocked;
     const [perImagePrice, setPerImagePrice] = useState<number>(
         defaultValues?.perImagePrice !== undefined ? defaultValues.perImagePrice : 0,
     );
@@ -129,16 +145,7 @@ export function OrderForm({
     );
     // Per-service selected work-process step keys (keyed by serviceId -> Set of step _id/code)
     const [stepSelections, setStepSelections] = useState<Record<string, Set<string>>>(
-        () => {
-            const grouped: Record<string, Set<string>> = {};
-            defaultValues?.requiredSteps?.forEach((step) => {
-                if (!step.serviceId) return;
-                const key = step.stepId || step.code;
-                if (!grouped[step.serviceId]) grouped[step.serviceId] = new Set();
-                grouped[step.serviceId].add(key);
-            });
-            return grouped;
-        },
+        () => selectionsFor(defaultValues?.requiredSteps),
     );
     const [returnFileFormat, setReturnFileFormat] = useState(
         defaultValues?.returnFileFormat || '',
@@ -151,6 +158,10 @@ export function OrderForm({
         defaultValues?.contactPersonId || '',
     );
     const [notes, setNotes] = useState(defaultValues?.notes || '');
+    const [imageNames, setImageNames] = useState<string[]>(defaultValues?.imageNames || []);
+    const imageInputRef = useRef<HTMLInputElement>(null);
+    const [newStepForService, setNewStepForService] = useState<string | null>(null);
+    const [newStepName, setNewStepName] = useState('');
 
     // Form errors state
     const [errors, setErrors] = useState<Record<string, string>>({});
@@ -176,11 +187,13 @@ export function OrderForm({
             setPerImagePrice(defaultValues.perImagePrice !== undefined ? defaultValues.perImagePrice : 0);
             setTotalPrice(defaultValues.totalPrice !== undefined ? defaultValues.totalPrice : 0);
             setSelectedServices(defaultValues.services || []);
+            setStepSelections(selectionsFor(defaultValues.requiredSteps));
             setReturnFileFormat(defaultValues.returnFileFormat || '');
             setInstruction(defaultValues.instruction || '');
             setPriority(defaultValues.priority || 'normal');
             setContactPersonId(defaultValues.contactPersonId || '');
             setNotes(defaultValues.notes || '');
+            setImageNames(defaultValues.imageNames || []);
         }
     }, [defaultValues]);
 
@@ -214,6 +227,18 @@ export function OrderForm({
         }
     };
 
+    const changeImageNames = (names: string[]) => {
+        setImageNames(names);
+        handleQtyChange(names.length || 1);
+        clearError('imageNames');
+    };
+
+    const addImageFiles = (files: File[]) => {
+        const images = files.filter(isImageFile);
+        if (images.length !== files.length) toast.info(`${files.length - images.length} non-image file(s) ignored.`);
+        if (images.length) changeImageNames([...new Set([...imageNames, ...images.map((file) => file.name)])]);
+    };
+
     const handlePerImagePriceChange = (val: number) => {
         setPriceMode('perImage');
         setPerImagePrice(val);
@@ -238,6 +263,7 @@ export function OrderForm({
     const [isNewFormatMode, setIsNewFormatMode] = useState(false);
     const [newServiceName, setNewServiceName] = useState('');
     const [newServiceDescription, setNewServiceDescription] = useState('');
+    const [newServiceSteps, setNewServiceSteps] = useState('');
     const [newFormatName, setNewFormatName] = useState('');
     const [newFormatExtension, setNewFormatExtension] = useState('');
     const [showAllServices, setShowAllServices] = useState(false);
@@ -258,6 +284,7 @@ export function OrderForm({
     // Mutations
     const [createService, { isLoading: isCreatingService }] =
         useCreateServiceMutation();
+    const [updateService, { isLoading: isAddingStep }] = useUpdateServiceMutation();
     const [createFormat, { isLoading: isCreatingFormat }] =
         useCreateReturnFileFormatMutation();
 
@@ -305,6 +332,7 @@ export function OrderForm({
     const getStepKey = (step: IServiceStep) => step._id || step.code;
 
     const handleStepToggle = (serviceId: string, stepKey: string) => {
+        if (lockedRegistry) return;
         setStepSelections((prev) => {
             const next = { ...prev };
             const set = new Set(next[serviceId] || []);
@@ -320,6 +348,7 @@ export function OrderForm({
     };
 
     const handleServiceToggle = (serviceId: string) => {
+        if (lockedRegistry) return;
         const isRemoving = selectedServices.includes(serviceId);
 
         const newSelectedServices = isRemoving
@@ -334,10 +363,7 @@ export function OrderForm({
             }
             const svc = allServices.find((s) => s._id === serviceId);
             if (svc?.steps && svc.steps.length > 0) {
-                const defaultKeys = svc.steps
-                    .filter((step) => step.isDefault !== false)
-                    .map(getStepKey);
-                next[serviceId] = new Set(defaultKeys);
+                next[serviceId] = new Set(svc.steps.map(getStepKey));
             }
             return next;
         });
@@ -445,24 +471,65 @@ export function OrderForm({
     };
 
     const handleCreateService = async () => {
+        if (lockedRegistry) return;
         if (!newServiceName.trim()) {
             toast.error('Service name is required');
+            return;
+        }
+        const stepNames = [...new Set(newServiceSteps.split(/[,\n]/).map((name) => name.trim()).filter(Boolean))];
+        if (!stepNames.length) {
+            toast.error('Add at least one micro-service');
             return;
         }
         try {
             const result = await createService({
                 name: newServiceName,
                 description: newServiceDescription,
+                steps: stepNames.map((name, index) => ({ name, code: `STEP_${index + 1}`, order: index })),
             }).unwrap();
             toast.success('Service created successfully');
             setSelectedServices((prev) => [...prev, result.data._id]);
+            setStepSelections((prev) => ({ ...prev,
+                [result.data._id]: new Set((result.data.steps || []).map(getStepKey)),
+            }));
             clearError('services');
             setNewServiceName('');
             setNewServiceDescription('');
+            setNewServiceSteps('');
             setIsNewServiceMode(false);
         } catch (error: unknown) {
             const err = error as { data?: { message?: string } };
             toast.error(err?.data?.message || 'Failed to create service');
+        }
+    };
+
+    const handleAddStep = async (serviceId: string) => {
+        const svc = allServices.find((service) => service._id === serviceId);
+        const name = newStepName.trim();
+        if (!svc || !name) return;
+        if (svc.steps?.some((step) => step.name.toLowerCase() === name.toLowerCase())) {
+            toast.error('This work process already exists');
+            return;
+        }
+        const baseCode = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'step';
+        let code = baseCode;
+        for (let suffix = 2; svc.steps?.some((step) => step.code === code); suffix++) code = `${baseCode}_${suffix}`;
+        try {
+            const result = await updateService({ id: serviceId, data: {
+                steps: [...(svc.steps || []), { name, code, order: svc.steps?.length || 0 }],
+            } }).unwrap();
+            const added = result.data.steps?.find((step) => step.code === code && step.name === name);
+            if (added) setStepSelections((previous) => ({
+                ...previous,
+                [serviceId]: new Set([...(previous[serviceId] || []), getStepKey(added)]),
+            }));
+            setNewStepForService(null);
+            setNewStepName('');
+            clearError('requiredSteps');
+            toast.success('Work process added');
+        } catch (error: unknown) {
+            const err = error as { data?: { message?: string } };
+            toast.error(err?.data?.message || 'Could not add work process');
         }
     };
 
@@ -543,6 +610,7 @@ export function OrderForm({
             orderDate: orderDate ? format(orderDate, 'yyyy-MM-dd') : '',
             deadline: deadline ? deadline.toISOString() : '',
             imageQuantity,
+            ...(!defaultValues ? { imageNames } : {}),
             perImagePrice,
             totalPrice,
             services: selectedServices,
@@ -553,7 +621,7 @@ export function OrderForm({
             notes: notes || undefined,
         };
 
-        const result = createOrderSchema.safeParse(payload);
+        const result = (defaultValues ? updateOrderSchema : createOrderSchema).safeParse(payload);
         if (!result.success) {
             const fieldErrors: Record<string, string> = {};
             result.error.issues.forEach((issue) => {
@@ -566,13 +634,23 @@ export function OrderForm({
             return false;
         }
 
-        const missingStepsService = servicesWithSteps.find(
+        const missingStepsService = !lockedRegistry && servicesWithSteps.find(
             (svc) => (stepSelections[svc._id]?.size || 0) === 0,
         );
         if (missingStepsService) {
             setErrors({
                 requiredSteps: `Select at least one work-process step for "${missingStepsService.name}"`,
             });
+            return false;
+        }
+        const serviceWithoutMicroServices = !lockedRegistry && selectedServices.find((id) => !allServices.find((svc) => svc._id === id)?.steps?.length);
+        if (serviceWithoutMicroServices) {
+            setErrors({ requiredSteps: 'Each selected service needs a work process. Use + below to add one.' });
+            return false;
+        }
+
+        if (!defaultValues && imageNames.length !== imageQuantity) {
+            setErrors({ imageNames: `Add exactly ${imageQuantity} image files (${imageNames.length} selected).` });
             return false;
         }
 
@@ -598,17 +676,35 @@ export function OrderForm({
             perImagePrice,
             totalPrice,
             services: selectedServices,
-            requiredSteps: buildRequiredSteps(),
+            requiredSteps: lockedRegistry ? defaultValues?.requiredSteps : buildRequiredSteps(),
             returnFileFormat,
             instruction,
             priority,
             contactPersonId: contactPersonId || undefined,
             notes,
+            imageNames: defaultValues ? undefined : imageNames,
         });
     };
 
     return (
         <form id={formId} onSubmit={handleFormSubmit} className="space-y-5">
+                    {lockedRegistry && <p className="rounded-md border p-3 text-sm text-muted-foreground">This order's client, image count and work process are fixed because its filenames are registered. You can still update its other details.</p>}
+                    {!defaultValues && <div className="space-y-2">
+                        <Label>Order image files <span className="text-destructive">*</span></Label>
+                        <input ref={imageInputRef} type="file" accept="image/*,.psd,.psb,.ai,.eps,.dng,.cr2,.nef,.arw" multiple className="hidden" onChange={(event) => {
+                            addImageFiles(Array.from(event.target.files || []));
+                            event.target.value = '';
+                        }} />
+                        <div role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); imageInputRef.current?.click(); } }} onClick={() => imageInputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
+                            event.preventDefault();
+                            addImageFiles(Array.from(event.dataTransfer.files));
+                        }} className="rounded-md border border-dashed p-5 text-center text-sm text-muted-foreground cursor-pointer">
+                            Drop image files here or click to choose files. Quantity updates automatically. Only filenames are registered; production files must match each full name and extension exactly.
+                        </div>
+                        <div className="flex items-center justify-between text-xs text-muted-foreground"><span>{imageNames.length} / {imageQuantity} filenames added</span><Button type="button" size="sm" variant="ghost" onClick={() => changeImageNames([])}>Clear</Button></div>
+                        <div className="max-h-28 overflow-auto text-xs">{imageNames.map((name, index) => <div key={`${name}-${index}`} className="flex justify-between py-0.5"><span>{index + 1}. {name}</span><button type="button" aria-label={`Remove ${name}`} onClick={() => changeImageNames(imageNames.filter((_, i) => i !== index))}><X className="h-3 w-3" /></button></div>)}</div>
+                        {errors.imageNames && <p className="text-xs text-destructive">{errors.imageNames}</p>}
+                    </div>}
                     {/* Order Name */}
                     <div className="space-y-2">
                         <Label className="text-sm font-medium flex items-center gap-2">
@@ -645,7 +741,7 @@ export function OrderForm({
                                     type="button"
                                     aria-expanded={openClient}
                                     className="w-full justify-between h-10 font-normal"
-                                    disabled={isLoadingClients}
+                                    disabled={isLoadingClients || lockedRegistry}
                                 >
                                     <span
                                         className={cn(
@@ -685,16 +781,18 @@ export function OrderForm({
                                                         client.clientId,
                                                     ]}
                                                     onSelect={() => {
+                                                        const switchingClient = !!clientId && clientId !== client._id;
                                                         setClientId(client._id);
                                                         clearError('clientId');
                                                         setContactPersonId('');
-                                                        setSelectedServices([]);
-                                                        setStepSelections({});
-                                                        clearError('services');
+                                                        if (switchingClient) {
+                                                            setSelectedServices([]);
+                                                            setStepSelections({});
+                                                            clearError('services');
+                                                            toast.info('Client changed. Select services and work steps again.');
+                                                        }
                                                         setOpenClient(false);
-                                                        setShowAllServices(
-                                                            false,
-                                                        );
+                                                        if (!selectedServices.length || switchingClient) setShowAllServices(false);
                                                     }}
                                                 >
                                                     <Check
@@ -814,6 +912,7 @@ export function OrderForm({
                             <Input
                                 type="number"
                                 min="1"
+                                disabled={lockedRegistry}
                                 className="h-10"
                                 value={imageQuantity}
                                 onChange={(e) => handleQtyChange(Number(e.target.value) || 0)}
@@ -908,6 +1007,7 @@ export function OrderForm({
                                 onClick={() =>
                                     setIsNewServiceMode(!isNewServiceMode)
                                 }
+                                disabled={lockedRegistry}
                             >
                                 {isNewServiceMode ? (
                                     <>
@@ -939,6 +1039,12 @@ export function OrderForm({
                                     placeholder="Description (optional)"
                                     rows={2}
                                     className="resize-none"
+                                />
+                                <Textarea
+                                    value={newServiceSteps}
+                                    onChange={(e) => setNewServiceSteps(e.target.value)}
+                                    placeholder="Micro-services (one per line or comma separated), e.g. Path, Retouch, Resize"
+                                    rows={3}
                                 />
                                 <div className="flex justify-end">
                                     <Button
@@ -1032,7 +1138,7 @@ export function OrderForm({
                     </div>
 
                     {/* Work Process (per-service step checklist) */}
-                    {servicesWithSteps.length > 0 && (
+                    {selectedServices.length > 0 && (
                         <div className="space-y-3">
                             <Label className="text-sm font-medium flex items-center gap-2">
                                 <ListChecks className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1043,14 +1149,20 @@ export function OrderForm({
                             </Label>
 
                             <div className="space-y-3 p-3 border rounded-md max-h-56 overflow-y-auto">
-                                {servicesWithSteps.map((svc) => {
+                                {selectedServices.map((serviceId) => allServices.find((svc) => svc._id === serviceId)).filter((svc): svc is (typeof allServices)[number] => !!svc).map((svc) => {
                                     const selectedKeys =
                                         stepSelections[svc._id] || new Set<string>();
                                     return (
                                         <div key={svc._id} className="space-y-1.5">
-                                            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                                                {svc.name}
-                                            </p>
+                                            <div className="flex items-center justify-between gap-2">
+                                                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{svc.name}</p>
+                                                {!lockedRegistry && <Button type="button" size="icon" variant="outline" className="size-7" aria-label={`Add work process to ${svc.name}`} onClick={() => { setNewStepForService(svc._id); setNewStepName(''); }}><Plus className="size-4" /></Button>}
+                                            </div>
+                                            {!svc.steps?.length && <p className="text-xs text-muted-foreground">No work process yet. Use + to add one.</p>}
+                                            {newStepForService === svc._id && <div className="flex gap-2">
+                                                <Input aria-label={`New work process for ${svc.name}`} placeholder="E.g. Path, Retouch, Resize" value={newStepName} onChange={(event) => setNewStepName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void handleAddStep(svc._id); } }} />
+                                                <Button type="button" size="sm" disabled={!newStepName.trim() || isAddingStep} onClick={() => void handleAddStep(svc._id)}>Add</Button>
+                                            </div>}
                                             <div className="grid grid-cols-2 gap-1">
                                                 {[...(svc.steps || [])]
                                                     .sort(

@@ -2,6 +2,9 @@ import { Role } from '../constants/role.js';
 import StaffModel from '../models/staff.model.js';
 import type { Request, Response } from 'express';
 import productionService from '../services/production.service.js';
+import OrderImageModel from '../models/order-image.model.js';
+import OrderModel from '../models/order.model.js';
+import { z } from 'zod';
 import {
     createProductionLogSchema,
     updateProductionLogSchema,
@@ -16,6 +19,37 @@ import {
     qcApproveImagesSchema,
 } from '../validators/production.validator.js';
 
+
+export const resolveDroppedImages = async (req: Request, res: Response) => {
+    const parsed = z.object({ imageNames: z.array(z.string().min(1)).min(1).max(1000) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: 'Choose image files to match' });
+    const names = parsed.data.imageNames.filter((name) => !/^(?:thumbs\.db|desktop\.ini|\.ds_store)$/i.test(name));
+    if (!names.length) return res.status(400).json({ message: 'Choose image files to match' });
+    if (new Set(names).size !== names.length) return res.status(400).json({ message: 'Duplicate filenames in selection' });
+    const images = await OrderImageModel.find({ imageName: { $in: names } }).select('imageName orderId').lean();
+    const matched = new Map<string, Set<string>>();
+    for (const image of images) {
+        const orders = matched.get(image.imageName) || new Set<string>();
+        orders.add(String(image.orderId));
+        matched.set(image.imageName, orders);
+    }
+    const unmatched = names.filter((name) => !matched.has(name));
+    const candidates = names.reduce<string[]>((ids, name) => ids.filter((id) => matched.get(name)?.has(id)), [...(matched.get(names[0]!) || [])]);
+    if (unmatched.length || !candidates.length) {
+        return res.status(409).json({ message: unmatched.length
+            ? 'Some filenames are not registered to an order'
+            : 'Selected files belong to different orders. Drop files from one order at a time.', unmatched });
+    }
+    const orders = await OrderModel.find({ _id: { $in: candidates } }).populate('clientId', 'clientId').select('orderName clientId status').lean();
+    if (!orders.length) return res.status(404).json({ message: 'Order not found' });
+    if (orders.length > 1) {
+        return res.status(409).json({ message: 'These filenames match multiple orders. Choose the correct order.',
+            candidates: orders.map((item) => ({ orderId: String(item._id), orderName: item.orderName, clientId: (item.clientId as any)?.clientId })) });
+    }
+    const order = orders[0]!;
+    return res.json({ data: { orderId: String(order._id), orderName: order.orderName,
+        clientId: (order.clientId as any)?.clientId, imageNames: names } });
+};
 
 export const createProductionLog = async (req: Request, res: Response) => {
     try {
@@ -366,7 +400,8 @@ export const finishWorkSession = async (req: Request, res: Response) => {
 
         const result = await productionService.finishWorkSession(
             validatedData,
-            userId
+            userId,
+            [Role.ADMIN, Role.SUPER_ADMIN].includes(req.user!.role as Role)
         );
 
         return res.status(200).json({

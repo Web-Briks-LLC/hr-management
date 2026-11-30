@@ -1,6 +1,7 @@
 import OrderModel from '../models/order.model.js';
 import ClientModel from '../models/client.model.js';
 import ServiceModel from '../models/service.model.js';
+import OrderImageModel from '../models/order-image.model.js';
 import type {
     IOrder,
     OrderStatus,
@@ -17,6 +18,7 @@ interface CreateOrderData {
     orderDate: Date;
     deadline: Date;
     imageQuantity: number;
+    imageNames: string[];
     perImagePrice: number;
     totalPrice: number;
     services: string[];
@@ -81,42 +83,35 @@ async function createOrderInDB(data: CreateOrderData): Promise<IOrder> {
     session.startTransaction();
 
     try {
-        // If requiredSteps are not provided, auto-generate them from selected services
-        let resolvedSteps: IOrderRequiredStep[] = data.requiredSteps || [];
-        if (!resolvedSteps || resolvedSteps.length === 0) {
-            const servicesDocs = await ServiceModel.find({
-                _id: { $in: data.services },
-            })
-                .session(session)
-                .lean();
-
-            for (const svc of servicesDocs) {
-                if (svc.steps && svc.steps.length > 0) {
-                    for (const step of svc.steps) {
-                        resolvedSteps.push({
-                            stepId: (step._id as any)?.toString?.() || step.code,
-                            name: step.name,
-                            code: step.code,
-                            serviceId: svc._id,
-                            order: step.order || 0,
-                        });
-                    }
-                } else {
-                    resolvedSteps.push({
-                        stepId: svc._id.toString(),
-                        name: svc.name,
-                        code: svc.name.toLowerCase().replace(/\s+/g, '_'),
-                        serviceId: svc._id,
-                        order: 0,
-                    });
-                }
+        const names = data.imageNames;
+        if (names.length !== data.imageQuantity || names.some((name) => !name || name.trim() !== name) || new Set(names).size !== names.length) {
+            throw new Error('Image filenames must be unique and match the order quantity');
+        }
+        const servicesDocs = await ServiceModel.find({ _id: { $in: data.services } }).session(session).lean();
+        if (!data.services.length || servicesDocs.length !== new Set(data.services).size || servicesDocs.some((svc) => !svc.steps?.length)) {
+            throw new Error('Each selected service must have micro-services');
+        }
+        const requested = data.requiredSteps || [];
+        const resolvedSteps: IOrderRequiredStep[] = [];
+        for (const svc of servicesDocs) {
+            const selected = requested.filter((step) => String(step.serviceId) === String(svc._id));
+            if (!selected.length) throw new Error(`Select a micro-service for ${svc.name}`);
+            for (const step of selected) {
+                const catalogStep = svc.steps?.find((item) => String(item._id) === step.stepId || item.code === step.code);
+                if (!catalogStep) throw new Error(`Invalid micro-service for ${svc.name}`);
+                resolvedSteps.push({
+                    stepId: String(catalogStep._id || catalogStep.code), name: catalogStep.name,
+                    code: catalogStep.code, serviceId: svc._id, order: catalogStep.order || 0,
+                });
             }
         }
+        if (resolvedSteps.length !== requested.length) throw new Error('Micro-services must belong to selected services');
 
         // Create order with initial timeline entry
         const orderData = {
             ...data,
             requiredSteps: resolvedSteps,
+            imageRegistryLocked: true,
             revisionCount: 0,
             revisionInstructions: [],
             timeline: [
@@ -132,6 +127,12 @@ async function createOrderInDB(data: CreateOrderData): Promise<IOrder> {
 
         const orders = await (OrderModel as any).create([orderData], { session });
         const order = orders[0];
+
+        await OrderImageModel.insertMany(names.map((imageName) => ({
+            orderId: order._id,
+            imageName,
+            requiredSteps: resolvedSteps.map((step) => step.name),
+        })), { session });
 
         // Auto-create or update monthly earning for this order
         const client = await ClientModel.findById(data.clientId).session(session).lean();
@@ -369,12 +370,14 @@ async function getAllOrdersFromDB(filters: GetOrdersFilters): Promise<{
                             orderDate: 1,
                             deadline: 1,
                             imageQuantity: 1,
+                            imageRegistryLocked: 1,
                             perImagePrice: 1,
                             totalPrice: 1,
                             services: {
                                 _id: 1,
                                 name: 1,
                             },
+                            requiredSteps: 1,
                             returnFileFormat: {
                                 _id: 1,
                                 name: 1,
@@ -486,14 +489,18 @@ async function updateOrderInDB(
         }
 
         // Fetch old order data BEFORE updating
-        let oldOrder: IOrder | null = null;
-        if (
-            data.totalPrice !== undefined ||
-            data.imageQuantity !== undefined ||
-            data.orderDate ||
-            data.clientId !== undefined
-        ) {
-            oldOrder = (await OrderModel.findById(id).session(session).lean()) as IOrder | null;
+        const oldOrder = (await OrderModel.findById(id).session(session).lean()) as IOrder | null;
+        if (oldOrder?.imageRegistryLocked) {
+            const sameIds = (left: unknown[], right: unknown[]) =>
+                left.map(String).sort().join('|') === right.map(String).sort().join('|');
+            const existingSteps = (oldOrder.requiredSteps || []).map((step) => `${step.serviceId}:${step.code}:${step.name}`).sort();
+            const nextSteps = (data.requiredSteps || []).map((step) => `${step.serviceId}:${step.code}:${step.name}`).sort();
+            if ((data.imageQuantity !== undefined && data.imageQuantity !== oldOrder.imageQuantity) ||
+                (data.clientId !== undefined && String(data.clientId) !== String(oldOrder.clientId)) ||
+                (data.services !== undefined && !sameIds(data.services, oldOrder.services)) ||
+                (data.requiredSteps !== undefined && !sameIds(nextSteps, existingSteps))) {
+                throw new Error('Registered images, client and work process are fixed for this order. Create a new order for a different set of images or steps.');
+            }
         }
 
         const order = await OrderModel.findByIdAndUpdate(id, data, {
@@ -542,7 +549,7 @@ async function updateOrderInDB(
                         { $pull: { orderIds: id, items: { _id: id } } },
                         { session }
                     );
-                    
+
                     // Unset invoiceNumber on the order
                     await OrderModel.updateOne(
                         { _id: id },
@@ -594,7 +601,7 @@ async function deleteOrderFromDB(id: string): Promise<IOrder | null> {
         }
 
         const deletedOrder = await OrderModel.findByIdAndDelete(id).session(session).lean();
-        
+
         await session.commitTransaction();
         return deletedOrder as IOrder;
     } catch (error) {

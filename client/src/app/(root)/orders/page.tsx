@@ -112,6 +112,8 @@ import { cn } from "@/lib/utils";
 import { useSession } from "@/lib/auth-client";
 import { useGetMeQuery } from "@/redux/features/staff/staffApi";
 import { Role } from "@/constants/role";
+import { useGetOrderImagesQuery } from "@/redux/features/production/productionApi";
+import { ScrollArea } from "@/components/ui/scroll-area";
 
 const statusColors: Record<OrderStatus, string> = {
     pending: "bg-yellow-500/20 text-yellow-700 dark:text-yellow-400",
@@ -230,6 +232,14 @@ function OrdersContent() {
     const [selectedOrder, setSelectedOrder] = useState<IOrder | null>(null);
     const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(
         new Set(),
+    );
+    const {
+        data: selectedOrderImagesData,
+        isLoading: isSelectedOrderImagesLoading,
+        isError: isSelectedOrderImagesError,
+    } = useGetOrderImagesQuery(
+        { orderId: selectedOrder?._id ?? "" },
+        { skip: !isViewDialogOpen || !selectedOrder?._id },
     );
 
     const [serverErrors, setServerErrors] = useState<
@@ -635,6 +645,7 @@ function OrdersContent() {
             orderDate: order.orderDate.split("T")[0],
             deadline: order.deadline,
             imageQuantity: order.imageQuantity,
+            imageRegistryLocked: order.imageRegistryLocked,
             perImagePrice: order.perImagePrice,
             totalPrice: order.totalPrice,
             services: order.services.map((s) => s._id),
@@ -1788,24 +1799,21 @@ function OrdersContent() {
 
             {/* View Dialog */}
             <Dialog open={isViewDialogOpen} onOpenChange={setIsViewDialogOpen}>
-                <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-                    <DialogHeader>
-                        <DialogTitle>Order Details</DialogTitle>
+                <DialogContent className="flex h-[min(90vh,48rem)] max-h-[90vh] max-w-2xl flex-col gap-0 overflow-hidden">
+                    <DialogHeader className="shrink-0 border-b pb-4">
+                        <DialogTitle className="truncate">
+                            {selectedOrder?.orderName || "Order Details"}
+                        </DialogTitle>
                         <DialogDescription>
-                            {selectedOrder?.orderName}
+                            {isAdmin
+                                ? `Client: ${selectedOrder?.clientId?.name || "N/A"}`
+                                : `Client ID: ${selectedOrder?.clientId?.clientId || "N/A"}`}
                         </DialogDescription>
                     </DialogHeader>
                     {selectedOrder && (
-                        <div className="space-y-4">
+                        <ScrollArea className="-mr-6 min-h-0 flex-1 pr-6">
+                            <div className="space-y-5 py-4">
                             <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                    <p className="text-sm text-muted-foreground">
-                                        Client
-                                    </p>
-                                    <p className="font-medium">
-                                        {selectedOrder.clientId?.name}
-                                    </p>
-                                </div>
                                 <div>
                                     <p className="text-sm text-muted-foreground">
                                         Team Member
@@ -1886,6 +1894,14 @@ function OrdersContent() {
                                 </div>
                                 <div>
                                     <p className="text-sm text-muted-foreground">
+                                        Price per Image
+                                    </p>
+                                    <p className="font-medium">
+                                        ${selectedOrder.perImagePrice.toFixed(2)}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-muted-foreground">
                                         Revisions
                                     </p>
                                     <p className="font-medium">
@@ -1910,21 +1926,124 @@ function OrdersContent() {
                                         }
                                     </Badge>
                                 </div>
+                                <div>
+                                    <p className="text-sm text-muted-foreground">
+                                        Return Format
+                                    </p>
+                                    <p className="font-medium">
+                                        {selectedOrder.returnFileFormat?.name || "N/A"}
+                                        {selectedOrder.returnFileFormat?.extension && (
+                                            <span className="ml-1 text-muted-foreground">
+                                                ({selectedOrder.returnFileFormat.extension})
+                                            </span>
+                                        )}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-muted-foreground">
+                                        Payment
+                                    </p>
+                                    <p className="font-medium capitalize">
+                                        {selectedOrder.isPaid || selectedOrder.earning?.status === "paid"
+                                            ? "Paid"
+                                            : "Unpaid"}
+                                        {selectedOrder.invoiceNumber && (
+                                            <span className="ml-2 text-xs text-muted-foreground">
+                                                Invoice: {selectedOrder.invoiceNumber}
+                                            </span>
+                                        )}
+                                    </p>
+                                </div>
                             </div>
                             <div>
                                 <p className="text-sm text-muted-foreground">
                                     Services
                                 </p>
-                                <div className="flex flex-wrap gap-2 mt-1">
-                                    {selectedOrder.services.map((service) => (
-                                        <Badge
-                                            key={service._id}
-                                            variant="outline"
-                                        >
-                                            {service.name}
-                                        </Badge>
-                                    ))}
+                                <div className="mt-2 space-y-2">
+                                    {selectedOrder.services.map((service) => {
+                                        const subServices = (selectedOrder.requiredSteps || []).filter(
+                                            (step) => String(step.serviceId) === String(service._id),
+                                        );
+
+                                        return (
+                                            <div
+                                                key={service._id}
+                                                className="rounded-md border bg-muted/20 p-3"
+                                            >
+                                                <div className="flex min-w-0 items-center justify-between gap-3">
+                                                    <Badge variant="outline" className="max-w-full truncate">
+                                                        {service.name}
+                                                    </Badge>
+                                                    <span className="shrink-0 text-xs text-muted-foreground">
+                                                        {subServices.length} sub-service{subServices.length === 1 ? "" : "s"}
+                                                    </span>
+                                                </div>
+                                                {subServices.length > 0 ? (
+                                                    <div className="mt-2 flex flex-wrap gap-1.5">
+                                                        {subServices.map((step) => (
+                                                            <span
+                                                                key={step.stepId || step.code || step.name}
+                                                                className="rounded bg-background px-2 py-1 text-xs text-muted-foreground"
+                                                            >
+                                                                {step.name}
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                ) : (
+                                                    <p className="mt-2 text-xs text-muted-foreground">
+                                                        No sub-services selected.
+                                                    </p>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
                                 </div>
+                            </div>
+                            <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                    <p className="text-sm text-muted-foreground">
+                                        Images ({selectedOrder.imageQuantity})
+                                    </p>
+                                    {selectedOrderImagesData?.data.images && (
+                                        <span className="text-xs text-muted-foreground">
+                                            {selectedOrderImagesData.data.images.length} registered
+                                        </span>
+                                    )}
+                                </div>
+                                <ScrollArea className="h-40 rounded-md border bg-muted/20 p-3">
+                                    {isSelectedOrderImagesLoading ? (
+                                        <p className="text-sm text-muted-foreground">
+                                            Loading images…
+                                        </p>
+                                    ) : isSelectedOrderImagesError ? (
+                                        <p className="text-sm text-destructive">
+                                            Could not load the image list.
+                                        </p>
+                                    ) : selectedOrderImagesData?.data.images.length ? (
+                                        <div className="space-y-1">
+                                            {selectedOrderImagesData.data.images.map((image, index) => (
+                                                <div
+                                                    key={image._id}
+                                                    className="flex items-center justify-between gap-3 rounded-sm px-2 py-1.5 text-sm hover:bg-muted"
+                                                >
+                                                    <span className="min-w-0 truncate">
+                                                        <span className="mr-2 text-xs text-muted-foreground">
+                                                            {index + 1}.
+                                                        </span>
+                                                        {image.imageName}
+                                                    </span>
+                                                    <Badge variant="outline" className="shrink-0 text-[10px] capitalize">
+                                                        {image.status.replaceAll("_", " ")}
+                                                    </Badge>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <p className="text-sm text-muted-foreground">
+                                            No registered images found.
+                                        </p>
+                                    )}
+                                </ScrollArea>
                             </div>
                             {selectedOrder.instruction && (
                                 <div>
@@ -1933,6 +2052,16 @@ function OrdersContent() {
                                     </p>
                                     <p className="text-sm bg-muted p-3 rounded-md mt-1">
                                         {selectedOrder.instruction}
+                                    </p>
+                                </div>
+                            )}
+                            {selectedOrder.notes && (
+                                <div>
+                                    <p className="text-sm text-muted-foreground">
+                                        Notes
+                                    </p>
+                                    <p className="mt-1 rounded-md bg-muted p-3 text-sm">
+                                        {selectedOrder.notes}
                                     </p>
                                 </div>
                             )}
@@ -1966,7 +2095,8 @@ function OrdersContent() {
                                         </div>
                                     </div>
                                 )}
-                        </div>
+                            </div>
+                        </ScrollArea>
                     )}
                 </DialogContent>
             </Dialog>

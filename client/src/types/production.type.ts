@@ -673,6 +673,7 @@ export interface IStartWorkSessionInput {
 export interface IFinishWorkSessionInput {
     sessionId: string;
     completedSteps: string[];
+    qcCompleted?: boolean;
     notes?: string;
 }
 

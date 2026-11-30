@@ -197,6 +197,12 @@ export const sidebarGroups: SidebarGroup[] = [
                 icon: IconBuildingSkyscraper,
                 access: [Role.SUPER_ADMIN, Role.ADMIN, Role.HR_MANAGER],
             },
+            {
+                title: "Permissions",
+                url: "/permissions",
+                icon: IconShieldLock,
+                access: [Role.SUPER_ADMIN, Role.ADMIN, Role.HR_MANAGER],
+            },
         ],
     },
     {

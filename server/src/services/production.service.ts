@@ -24,6 +24,9 @@ import type {
     IActiveOrdersProgressFilters,
 } from '../types/production.type.js';
 import { Role } from '../constants/role.js';
+import { hasPermission } from './permission.service.js';
+import { getUserIdsWithPermission } from './permission.service.js';
+import notificationService from './notification.service.js';
 
 /**
  * Emit real-time production updates safely
@@ -42,6 +45,18 @@ const notifyProductionUpdate = (event: string, payload: any) => {
     } catch {
         // Socket might not be initialized in test or script context
     }
+};
+
+const queueUserNotification = (data: Parameters<typeof notificationService.createNotification>[0]) => {
+    const pending = productionNotifications.getStore();
+    const send = () => notificationService.createNotification(data).catch((error) => {
+        console.error('Production notification failed:', error);
+    });
+    if (pending) {
+        pending.push(send);
+        return;
+    }
+    void send();
 };
 
 /**
@@ -140,15 +155,28 @@ const logicalImageStats = async (orderIds: Types.ObjectId[]) => {
 const createProductionLog = async (
     payload: ICreateProductionLogDTO,
     userId: string,
-    userRole: string
+    _userRole: string
 ) => {
     if (['quality_check', 'revision_required'].includes(payload.status || '') &&
-        ![Role.SUPER_ADMIN, Role.ADMIN, Role.HR_MANAGER, Role.TEAM_LEADER].includes(userRole as Role)) {
+        !(await hasPermission(userId, payload.status === 'quality_check' ? 'production.qc.review' : 'production.qc.revise'))) {
         throw new Error('Only production supervisors can review quality or request revisions');
     }
     const order = await OrderModel.findById(payload.orderId).lean();
     if (!order) {
         throw new Error('This order could not be found. It may have been removed or closed. Refresh the page and try again.');
+    }
+
+    const requestedCompletedQuantity = Number(payload.completedQuantity) || 0;
+    if (requestedCompletedQuantity > order.imageQuantity) {
+        throw new Error(`Completed quantity cannot exceed this order's ${order.imageQuantity} images`);
+    }
+    const loggedQuantity = await ShiftProductionModel.aggregate([
+        { $match: { orderId: new Types.ObjectId(payload.orderId) } },
+        { $group: { _id: null, total: { $sum: '$completedQuantity' } } },
+    ]);
+    const alreadyLoggedQuantity = loggedQuantity[0]?.total || 0;
+    if (alreadyLoggedQuantity + requestedCompletedQuantity > order.imageQuantity) {
+        throw new Error(`This order has only ${Math.max(0, order.imageQuantity - alreadyLoggedQuantity)} image(s) remaining to log`);
     }
 
     const shift = await ShiftModel.findById(payload.shiftId).lean();
@@ -201,8 +229,12 @@ const createProductionLog = async (
 
     if (existingSessionLog) {
         // Smart Merge with existing shift session log
-        existingSessionLog.completedQuantity =
-            (existingSessionLog.completedQuantity || 0) + (Number(payload.completedQuantity) || 0);
+        const nextCompletedQuantity =
+            (existingSessionLog.completedQuantity || 0) + requestedCompletedQuantity;
+        if (nextCompletedQuantity > order.imageQuantity) {
+            throw new Error(`This log would exceed the order's ${order.imageQuantity} images`);
+        }
+        existingSessionLog.completedQuantity = nextCompletedQuantity;
         existingSessionLog.status = payload.status || existingSessionLog.status;
 
         if (payload.handoverNotes) {
@@ -243,7 +275,7 @@ const createProductionLog = async (
             date,
             teamLeaderId: new Types.ObjectId(userId),
             stage: payload.stage || 'clipping_path',
-            completedQuantity: Number(payload.completedQuantity) || 0,
+            completedQuantity: requestedCompletedQuantity,
             status: payload.status || 'in_progress',
             assignedStaffs,
             handoverNotes: payload.handoverNotes || '',
@@ -742,12 +774,29 @@ const updateProductionLog = async (
     }
 
     if ((payload.qc || payload.revision || payload.status === 'quality_check' || payload.status === 'revision_required') &&
-        ![Role.SUPER_ADMIN, Role.ADMIN, Role.HR_MANAGER, Role.TEAM_LEADER].includes(userRole as Role)) {
+        !(await hasPermission(userId, payload.revision || payload.status === 'revision_required' ? 'production.qc.revise' : 'production.qc.review'))) {
         throw new Error('Only production supervisors can review quality or request revisions');
     }
 
     if (payload.completedQuantity !== undefined) {
-        log.completedQuantity = Number(payload.completedQuantity);
+        const order = await OrderModel.findById(log.orderId).select('imageQuantity').lean();
+        const completedQuantity = Number(payload.completedQuantity);
+        if (order) {
+            const otherLogs = await ShiftProductionModel.aggregate([
+                {
+                    $match: {
+                        orderId: log.orderId,
+                        _id: { $ne: log._id },
+                    },
+                },
+                { $group: { _id: null, total: { $sum: '$completedQuantity' } } },
+            ]);
+            const otherLoggedQuantity = otherLogs[0]?.total || 0;
+            if (otherLoggedQuantity + completedQuantity > order.imageQuantity) {
+                throw new Error(`This order has only ${Math.max(0, order.imageQuantity - otherLoggedQuantity)} image(s) available for this log`);
+            }
+        }
+        log.completedQuantity = completedQuantity;
     }
     if (payload.targetQuantity !== undefined) {
         log.targetQuantity = Number(payload.targetQuantity);
@@ -836,8 +885,7 @@ const submitQCReview = async (
     },
     userId: string
 ) => {
-    const reviewer = await UserModel.findById(userId).select('role').lean();
-    if (!reviewer || ![Role.SUPER_ADMIN, Role.ADMIN, Role.HR_MANAGER, Role.TEAM_LEADER].includes(reviewer.role as Role)) {
+    if (!(await hasPermission(userId, 'production.qc.review'))) {
         throw new Error('Only production supervisors can review quality');
     }
     const log = await ShiftProductionModel.findById(logId);
@@ -1314,10 +1362,7 @@ const startWorkSession = async (
         );
     }
 
-    // Deduplicate image names and trim
-    const cleanImageNames = Array.from(
-        new Set(payload.imageNames.map((name) => name.trim()).filter(Boolean))
-    );
+    const cleanImageNames = payload.imageNames;
 
     if (cleanImageNames.length === 0) {
         throw new Error('No image filenames were selected. Choose at least one image to take.');
@@ -1326,6 +1371,11 @@ const startWorkSession = async (
     const registeredImages = await OrderImageModel.find({ orderId: order._id })
         .select('imageName status currentSessionId')
         .lean();
+    const registeredNames = new Set(registeredImages.map((image) => image.imageName));
+    if (order.imageRegistryLocked && (new Set(cleanImageNames).size !== cleanImageNames.length ||
+        cleanImageNames.some((name) => !registeredNames.has(name)))) {
+        throw new Error('Every selected filename must match a registered image in this order exactly.');
+    }
     const selectedStems = new Set(cleanImageNames.map(imageStem));
     const siblingConflict = registeredImages.find((image) =>
         selectedStems.has(imageStem(image.imageName)) &&
@@ -1699,9 +1749,14 @@ const finishWorkSession = async (
         sessionId: string;
         completedSteps: string[];
         notes?: string | undefined;
+        qcCompleted?: boolean | undefined;
     },
-    userId: string
+    userId: string,
+    canBypassQc = false
 ) => {
+    if (payload.qcCompleted && !canBypassQc) {
+        throw new Error('Only an Admin or Super Admin can complete Quality Check during submission.');
+    }
     const staff = await StaffModel.findOne({ userId }).lean();
     if (!staff) {
         throw new Error('Your account is not linked to a staff profile. Ask HR to link your profile.');
@@ -1723,6 +1778,8 @@ const finishWorkSession = async (
     return finalizeSessionCompletion(session, {
         completedSteps: payload.completedSteps,
         notes: payload.notes,
+        qcCompleted: payload.qcCompleted,
+        qcApprovedBy: payload.qcCompleted ? userId : undefined,
     });
 };
 
@@ -1738,6 +1795,8 @@ const finalizeSessionCompletion = async (
         completedSteps: string[];
         notes?: string | undefined;
         closedByUserId?: string | null | undefined;
+        qcCompleted?: boolean | undefined;
+        qcApprovedBy?: string | undefined;
     }
 ) => {
     const staff = await StaffModel.findById(session.staffId).lean();
@@ -1787,6 +1846,16 @@ const finalizeSessionCompletion = async (
     // completedSteps entries and skew per-step duration stats.
     const uniqueCompletedSteps = Array.from(new Set(opts.completedSteps));
 
+    if (opts.qcCompleted && images.some((image) => {
+        const required = image.requiredSteps?.length
+            ? image.requiredSteps.map((step) => order?.requiredSteps?.find((entry) => entry.code === step)?.name || step)
+            : orderRequiredSteps;
+        const completed = new Set([...image.completedSteps.map((step) => step.stepName), ...uniqueCompletedSteps]);
+        return required.some((step) => !completed.has(step));
+    })) {
+        throw new Error('Complete every required micro-service on every image before marking Quality Check done.');
+    }
+
     const imageUpdates = [];
     for (const image of images) {
         // A step already recorded for this image (from a previous session)
@@ -1812,7 +1881,7 @@ const finalizeSessionCompletion = async (
         // Determine if all required steps are completed
         const requiredStepsList =
             image.requiredSteps && image.requiredSteps.length > 0
-                ? image.requiredSteps
+                ? image.requiredSteps.map((step) => order?.requiredSteps?.find((entry) => entry.code === step)?.name || step)
                 : orderRequiredSteps;
 
         const completedSet = new Set(image.completedSteps.map((s) => s.stepName));
@@ -1821,7 +1890,7 @@ const finalizeSessionCompletion = async (
         if (isAllDone && requiredStepsList.length > 0) {
             // Editor work is done, but the image still needs to pass Quality Check
             // (QA Analyst / Team Leader / Admin / Super Admin) before it counts as complete.
-            image.status = 'pending_qc';
+            image.status = opts.qcCompleted ? 'completed' : 'pending_qc';
         } else {
             image.status = 'partially_completed';
         }
@@ -1846,6 +1915,7 @@ const finalizeSessionCompletion = async (
         imageUpdates.push({ updateOne: {
             filter: { _id: image._id, currentSessionId: session._id },
             update: { $set: { completedSteps: image.completedSteps, status: image.status,
+                ...(opts.qcCompleted ? { qcApprovedBy: new Types.ObjectId(opts.qcApprovedBy), qcApprovedAt: now } : {}),
                 currentAssignedStaffId: null, currentSessionId: null, lockedAt: null,
                 isRevision: image.isRevision, revisionHistory: image.revisionHistory } },
         } });
@@ -1933,13 +2003,36 @@ const finalizeSessionCompletion = async (
 
     const totalOrderImages = (await logicalImageStats([session.orderId])).get(String(session.orderId))?.totalRegistered || 0;
 
-    if (
-        totalOrderImages >= (order?.imageQuantity || 1) &&
-        remainingIncompleteImages === 0
-    ) {
-        await OrderModel.findByIdAndUpdate(session.orderId, {
-            status: 'quality_check',
-        });
+    if (totalOrderImages >= (order?.imageQuantity || 1) && remainingIncompleteImages === 0) {
+        const pendingQc = await OrderImageModel.countDocuments({ orderId: session.orderId, status: 'pending_qc' });
+        if (pendingQc === 0) {
+            await OrderModel.findByIdAndUpdate(session.orderId, {
+                status: 'completed', completedAt: now,
+                $push: { timeline: { status: 'completed', timestamp: now,
+                    changedBy: new Types.ObjectId(opts.qcApprovedBy), note: 'All work and Quality Check completed during submission.' } },
+            });
+        } else {
+            await OrderModel.findByIdAndUpdate(session.orderId, { status: 'quality_check' });
+        }
+    }
+
+    if (!opts.qcCompleted && order && session.imageCount > 0) {
+        const reviewerIds = await getUserIdsWithPermission('production.qc.review');
+        const editor = await UserModel.findById(staff.userId).select('name').lean();
+        reviewerIds.filter((id) => id !== String(staff.userId)).forEach((reviewerId) =>
+            queueUserNotification({
+                userId: reviewerId,
+                createdBy: staff.userId,
+                title: 'Work is ready for QC review',
+                message: `${editor?.name || 'An editor'} submitted ${session.imageCount} image(s) from “${order.orderName}”. Please review the work.`,
+                type: 'production',
+                priority: 'high',
+                resourceType: 'production',
+                resourceId: order._id,
+                actionUrl: `/production/orders/${order._id}?focus=qc&status=pending_qc`,
+                actionLabel: 'Open QC review',
+            }),
+        );
     }
 
     // Broadcast real-time update
@@ -2663,6 +2756,23 @@ const flagImageRevision = async (
     });
     await order.save();
 
+    const requesters = await notificationService.getProductionRequesters(String(order._id));
+    const reviewer = await UserModel.findById(userId).select('name').lean();
+    requesters.filter((requesterId) => requesterId !== userId).forEach((requesterId) =>
+        queueUserNotification({
+            userId: requesterId,
+            createdBy: userId,
+            title: 'Changes requested on your work',
+            message: `${names.length} image(s) from “${order.orderName}” need changes. ${reviewer?.name || 'The QC reviewer'} left this note: ${payload.instruction}`,
+            type: 'production',
+            priority: 'high',
+            resourceType: 'production',
+            resourceId: order._id,
+            actionUrl: `/production/orders/${order._id}?focus=qc&status=in_revision`,
+            actionLabel: 'Review changes',
+        }),
+    );
+
     notifyProductionUpdate('production:images_updated', {
         orderId: order._id,
     });
@@ -2737,6 +2847,23 @@ const qcApproveImages = async (
         });
         await order.save();
     }
+
+    const requesters = await notificationService.getProductionRequesters(String(order._id));
+    const approver = await UserModel.findById(userId).select('name').lean();
+    requesters.filter((requesterId) => requesterId !== userId).forEach((requesterId) =>
+        queueUserNotification({
+            userId: requesterId,
+            createdBy: userId,
+            title: 'Work approved',
+            message: `${updateResult.modifiedCount} image(s) from “${order.orderName}” were approved by ${approver?.name || 'the QC reviewer'}.`,
+            type: 'production',
+            priority: 'high',
+            resourceType: 'production',
+            resourceId: order._id,
+            actionUrl: `/production/orders/${order._id}?focus=qc&status=completed`,
+            actionLabel: 'View approved work',
+        }),
+    );
 
     notifyProductionUpdate('production:qc_reviewed', {
         orderId: order._id,

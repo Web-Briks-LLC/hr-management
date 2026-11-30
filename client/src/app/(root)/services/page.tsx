@@ -679,18 +679,18 @@ export default function ServicesPage() {
               />
             </div>
 
-            {/* Sub-Services / Operational Steps */}
+            {/* Micro-services */}
             <div className="space-y-2 border-t pt-3">
               <Label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                Sub-Services / Operational Steps
+                Micro-services
               </Label>
               <p className="text-xs text-muted-foreground">
-                Add required processing steps (e.g., Clipping Path, Retouching) for editors working on this service.
+                Define the processing tasks available under this service. Their order here is the default workflow order.
               </p>
 
               <div className="flex gap-2">
                 <Input
-                  placeholder="E.g., Clipping Path, Skin Retouching, BG Removal..."
+                  placeholder="E.g., Path, Retouch, Background Removal, Resize..."
                   value={newStepInput}
                   onChange={(e) => setNewStepInput(e.target.value)}
 
@@ -731,7 +731,7 @@ export default function ServicesPage() {
                   }}
                   className="h-9 text-xs"
                 >
-                  <Plus className="h-3.5 w-3.5 mr-1" /> Add Step
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add Micro-service
                 </Button>
               </div>
 

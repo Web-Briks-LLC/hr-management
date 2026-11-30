@@ -6,19 +6,20 @@ import { useGetOrderActivityQuery } from "@/redux/features/production/production
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { History, ArrowRight, Users } from "lucide-react";
+import { History, ArrowRight, Users, Search, X } from "lucide-react";
 const labels: Record<string, string> = {
   taken: "Images taken",
-  held: "Put on hold",
+  held: "Work paused",
   resumed: "Work resumed",
-  released: "Released for others",
+  released: "Images made available",
   submitted: "Work submitted",
-  supervisor_submitted: "Submitted by supervisor",
-  reassigned: "Handed to another editor",
-  revision_requested: "Returned for revision",
-  approved: "Quality check passed",
-  locks_repaired: "Stale locks repaired",
+  supervisor_submitted: "Work submitted by supervisor",
+  reassigned: "Work transferred",
+  revision_requested: "Sent back for changes",
+  approved: "Images approved",
+  locks_repaired: "Work status refreshed",
 };
 export function ProductionActivity({
   orderId,
@@ -49,28 +50,57 @@ export function ProductionActivity({
             <History className="size-4" /> Work history
           </h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            Who took, released, handed over and reviewed this work.
+            A simple record of who worked on these images and what happened next.
           </p>
         </div>
         <Badge variant="secondary">
           <Users className="mr-1 size-3" />
-          {result?.contributorCount ?? "—"} editors involved
+          {result?.contributorCount ?? "—"} contributors
         </Badge>
       </div>
-      <Input
-        aria-label="Filter history by exact image filename"
-        placeholder="Exact image filename (optional)"
-        value={imageName}
-        onChange={(e) => {
-          setImageName(e.target.value);
-          setPage(1);
-        }}
-      />
+      <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
+        <Label htmlFor="activity-image-filter" className="text-sm">
+          Filter by image filename
+        </Label>
+        <div className="relative mt-2 min-w-0">
+          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            id="activity-image-filter"
+            type="text"
+            aria-label="Filter history by exact image filename"
+            placeholder="e.g. SPD1308.jpg"
+            value={imageName}
+            className="h-10 min-w-0 pr-10 pl-9"
+            onChange={(e) => {
+              setImageName(e.target.value);
+              setPage(1);
+            }}
+          />
+          {imageName && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="absolute right-1 top-1/2 size-8 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              aria-label="Clear image filename filter"
+              onClick={() => {
+                setImageName("");
+                setPage(1);
+              }}
+            >
+              <X className="size-4" />
+            </Button>
+          )}
+        </div>
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          Search the exact filename to see only the activity for that image.
+        </p>
+      </div>
       {isLoading || (isFetching && !data) ? (
         <Skeleton className="h-32" />
       ) : isError ? (
         <Button variant="outline" onClick={() => refetch()}>
-          We could not load this order's history. Tap to try again
+          We could not load this order&apos;s history. Tap to try again
         </Button>
       ) : !result?.events.length ? (
         <div className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
@@ -79,11 +109,21 @@ export function ProductionActivity({
         </div>
       ) : (
         <ol className="space-y-0">
-          {result.events.map((event) => (
-            <li
-              key={event._id}
-              className="relative border-l-2 border-border pb-6 pl-5 last:pb-0"
-            >
+          {result.events.map((event) => {
+            const sortedImageNames = [...event.imageNames].sort((a, b) =>
+              a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
+            );
+            const visibleImageNames = imageName.trim()
+              ? sortedImageNames.filter((name) =>
+                  name.toLowerCase().includes(imageName.trim().toLowerCase()),
+                )
+              : sortedImageNames;
+
+            return (
+              <li
+                key={event._id}
+                className="relative border-l-2 border-border pb-6 pl-5 last:pb-0"
+              >
               <span className="absolute -left-[5px] top-1.5 size-2 rounded-full bg-primary" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-medium">
@@ -96,8 +136,7 @@ export function ProductionActivity({
                 </time>
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
-                By {event.actorId?.name || "Recorded user"} ·{" "}
-                {event.imageNames.length} images
+                {visibleImageNames.length} image{visibleImageNames.length === 1 ? "" : "s"} · by {event.actorId?.name || "Recorded user"}
               </p>
               {(event.fromStaffId || event.toStaffId) && (
                 <p className="mt-2 flex items-center gap-2 text-sm">
@@ -114,10 +153,12 @@ export function ProductionActivity({
               )}
               {!!event.completedSteps.length && (
                 <p className="mt-2 text-sm">
-                  Steps: {event.completedSteps.join(", ")}
+                  Completed steps: {event.completedSteps.join(", ")}
                 </p>
               )}
-              {event.note && (
+              {typeof event.note === "string" &&
+                event.note.trim() &&
+                !["true", "false"].includes(event.note.trim().toLowerCase()) && (
                 <p className="mt-2 rounded-md bg-muted p-3 text-sm whitespace-pre-wrap">
                   {event.note}
                 </p>
@@ -127,11 +168,12 @@ export function ProductionActivity({
                   View image names
                 </summary>
                 <ScrollBox maxHeight="8rem" className="mt-2">
-                  <p className="break-all">{event.imageNames.join(", ")}</p>
+                  <p className="break-all">{visibleImageNames.join(", ")}</p>
                 </ScrollBox>
               </details>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ol>
       )}
       {result && (

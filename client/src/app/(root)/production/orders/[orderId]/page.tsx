@@ -1,7 +1,7 @@
 'use client';
 import { ScrollBox } from '@/components/shared/scroll-box';
-import { TablePagination } from '@/components/shared/table-pagination';
 import { use, useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { toast } from 'sonner';
 import { format, formatDistanceToNow } from 'date-fns';
@@ -110,17 +110,17 @@ export default function ProductionOrderPage({
     const { orderId } = use(params);
     const access = useProductionAccess();
     const { socket } = useSocket();
+    const searchParams = useSearchParams();
     const query = useGetOrderImagesQuery(
         { orderId },
         { pollingInterval: 15000 },
     );
+    const refetchOrderImages = query.refetch;
     const [approve, approval] = useQcApproveImagesMutation();
     const [revise, revision] = useFlagImageRevisionMutation();
     const [status, setStatus] = useState('all');
     const [search, setSearch] = useState('');
     const [selected, setSelected] = useState<string[]>([]);
-    const [page, setPage] = useState(1);
-    const [limit, setLimit] = useState(10);
     const [dialog, setDialog] = useState<'approve' | 'revision' | null>(null);
     const [note, setNote] = useState('');
     const [error, setError] = useState('');
@@ -134,13 +134,8 @@ export default function ProductionOrderPage({
             (status === 'all' || i.status === status) &&
             i.imageName.toLowerCase().includes(search.toLowerCase()),
     );
-    const pages = Math.max(1, Math.ceil(filtered.length / limit));
-    const current = Math.min(page, pages);
-    const shown = filtered.slice((current - 1) * limit, current * limit);
-    const reviewable = shown.filter(
-        (i) =>
-            !i.currentSessionId &&
-            ['pending_qc', 'completed'].includes(i.status),
+    const reviewable = filtered.filter(
+        (i) => !i.currentSessionId && i.status === 'pending_qc',
     );
     const canApprove =
         !!selected.length &&
@@ -164,18 +159,24 @@ export default function ProductionOrderPage({
         );
     const busy = approval.isLoading || revision.isLoading;
     useEffect(() => {
+        if (!query.data || searchParams.get('focus') !== 'qc') return;
+        window.requestAnimationFrame(() => {
+            setStatus(searchParams.get('status') || 'pending_qc');
+            document.getElementById('qc-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+    }, [query.data, searchParams]);
+    useEffect(() => {
         if (!socket) return;
-        const update = () => query.refetch();
+        const update = () => refetchOrderImages();
         socket.on('production:images_updated', update);
         socket.on('production:images_locked', update);
         return () => {
             socket.off('production:images_updated', update);
             socket.off('production:images_locked', update);
         };
-    }, [socket, query.refetch]);
+    }, [refetchOrderImages, socket]);
     const filterBy = (next: string) => {
         setStatus((previous) => (previous === next ? 'all' : next));
-        setPage(1);
         setSelected([]);
     };
     const confirm = async () => {
@@ -398,7 +399,7 @@ export default function ProductionOrderPage({
                     <TabsTrigger value="history">Work history</TabsTrigger>
                 </TabsList>
                 <TabsContent value="images" className="mt-5 space-y-4">
-                    <Card className="border-border/60">
+                    <Card id="qc-review" className="border-border/60 scroll-mt-6">
                         <CardContent className="space-y-4 p-4">
                             <div className="flex flex-col gap-3 sm:flex-row">
                                 <div className="relative flex-1">
@@ -410,7 +411,6 @@ export default function ProductionOrderPage({
                                         value={search}
                                         onChange={(e) => {
                                             setSearch(e.target.value);
-                                            setPage(1);
                                             setSelected([]);
                                         }}
                                     />
@@ -419,7 +419,6 @@ export default function ProductionOrderPage({
                                     value={status}
                                     onValueChange={(s) => {
                                         setStatus(s);
-                                        setPage(1);
                                         setSelected([]);
                                     }}
                                 >
@@ -446,7 +445,7 @@ export default function ProductionOrderPage({
                                     </SelectContent>
                                 </Select>
                             </div>
-                            {access.canDoQC && (
+                            {(access.canApproveQC || access.canReviseQC) && (
                                 <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-3">
                                     <Badge variant="secondary">
                                         {selected.length} selected
@@ -463,7 +462,7 @@ export default function ProductionOrderPage({
                                             )
                                         }
                                     >
-                                        Select reviewable on this page
+                                        Select all pending QC
                                     </Button>
                                     <div className="ml-auto flex flex-wrap items-center gap-2">
                                         {!!selected.length && (
@@ -478,7 +477,7 @@ export default function ProductionOrderPage({
                                         <Button
                                             variant="outline"
                                             size="sm"
-                                            disabled={!canRevise || busy}
+                                            disabled={!access.canReviseQC || !canRevise || busy}
                                             onClick={() => {
                                                 setDialog('revision');
                                                 setNote('');
@@ -490,7 +489,7 @@ export default function ProductionOrderPage({
                                         </Button>
                                         <Button
                                             size="sm"
-                                            disabled={!canApprove || busy}
+                                            disabled={!access.canApproveQC || !canApprove || busy}
                                             onClick={() => {
                                                 setDialog('approve');
                                                 setError('');
@@ -534,7 +533,7 @@ export default function ProductionOrderPage({
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody>
-                                    {shown.map((image) => {
+                                    {filtered.map((image) => {
                                         const style = STATUS[image.status];
                                         const holder =
                                             image.currentAssignedStaffId
@@ -698,7 +697,7 @@ export default function ProductionOrderPage({
                                             </TableRow>
                                         );
                                     })}
-                                    {!shown.length && (
+                                    {!filtered.length && (
                                         <TableRow>
                                             <TableCell
                                                 colSpan={access.canDoQC ? 6 : 5}
@@ -714,20 +713,6 @@ export default function ProductionOrderPage({
                             </Table>
                         </div>
                     </div>
-                    <TablePagination
-                        page={current}
-                        limit={limit}
-                        total={filtered.length}
-                        onPageChange={(next) => {
-                            setPage(next);
-                            setSelected([]);
-                        }}
-                        onLimitChange={(next) => {
-                            setLimit(next);
-                            setSelected([]);
-                        }}
-                        isFetching={query.isFetching}
-                    />
                 </TabsContent>
                 <TabsContent value="history" className="mt-5">
                     <Card>
@@ -808,8 +793,8 @@ export default function ProductionOrderPage({
                     if (!open) setImageHistory(null);
                 }}
             >
-                <DialogContent className="sm:max-w-2xl">
-                    <DialogHeader>
+                <DialogContent className="flex h-[min(90vh,52rem)] max-h-[90vh] min-w-0 flex-col overflow-hidden sm:max-w-2xl">
+                    <DialogHeader className="shrink-0 border-b pb-4">
                         <DialogTitle className="break-all">
                             {imageHistory}
                         </DialogTitle>
@@ -818,7 +803,7 @@ export default function ProductionOrderPage({
                         </DialogDescription>
                     </DialogHeader>
                     {imageHistory && (
-                        <ScrollBox maxHeight="65vh">
+                        <ScrollBox maxHeight="100%" className="-mr-6 min-h-0 min-w-0 flex-1 pr-6">
                             <ProductionActivity
                                 key={imageHistory}
                                 orderId={orderId}

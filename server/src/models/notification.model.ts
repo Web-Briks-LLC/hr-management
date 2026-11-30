@@ -10,7 +10,8 @@ export interface INotification {
         | "attendance"
         | "shift"
         | "announcement"
-        | "earning";
+        | "earning"
+        | "production";
     priority: "low" | "medium" | "high" | "urgent";
     resourceType?:
         | "overtime"
@@ -18,7 +19,8 @@ export interface INotification {
         | "staff"
         | "attendance"
         | "shift"
-        | "earning";
+        | "earning"
+        | "production";
     resourceId?: Types.ObjectId;
     actionUrl?: string;
     actionLabel?: string;
@@ -57,6 +59,7 @@ const notificationSchema = new Schema<INotification>(
                 "shift",
                 "announcement",
                 "earning",
+                "production",
             ],
             required: true,
             index: true,
@@ -75,6 +78,7 @@ const notificationSchema = new Schema<INotification>(
                 "attendance",
                 "shift",
                 "earning",
+                "production",
             ],
         },
         resourceId: {

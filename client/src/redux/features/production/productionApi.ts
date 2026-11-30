@@ -135,6 +135,9 @@ interface StaffAnalyticsResponse {
 
 export const productionApi = apiSlice.injectEndpoints({
     endpoints: (builder) => ({
+        resolveDroppedImages: builder.mutation<{ data: { orderId: string; orderName: string; clientId: string; imageNames: string[] } }, { imageNames: string[] }>({
+            query: (body) => ({ url: '/production/orders/resolve', method: 'POST', body }),
+        }),
         getOrderActivity: builder.query<{ success: boolean; data: {
             events: Array<{ _id: string; action: string; createdAt: string; imageNames: string[];
                 actorId?: { name?: string }; fromStaffId?: { staffId?: string; userId?: { name?: string } };
@@ -533,6 +536,7 @@ export const productionApi = apiSlice.injectEndpoints({
 });
 
 export const {
+    useResolveDroppedImagesMutation,
     useGetOrderActivityQuery,
     useGetSanitizedOrdersQuery,
     useGetOrderImagesQuery,

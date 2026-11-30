@@ -56,6 +56,7 @@ export const apiSlice = createApi({
         "LiveWorkSessions",
         "ProductionEditors",
         "StaffPerformance",
+        "Permission",
     ],
 
     // eslint-disable-next-line @typescript-eslint/no-unused-vars

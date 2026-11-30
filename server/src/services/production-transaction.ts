@@ -4,6 +4,7 @@ import WorkSession from '../models/production-session.model.js';
 import Staff from '../models/staff.model.js';
 import Event from '../models/production-event.model.js';
 import Image from '../models/order-image.model.js';
+import Order from '../models/order.model.js';
 
 // All Mongoose operations invoked inside connection.transaction inherit its session.
 mongoose.set('transactionAsyncLocalStorage', true);
@@ -89,10 +90,13 @@ export function productionMutation<T extends (...args: any[]) => Promise<any>>(
                     ? await WorkSession.findById(sessionId).lean()
                     : null;
                 if (action === 'taken') {
+                    const order = await Order.findById(orderId).select('imageRegistryLocked').lean();
                     const existing = await Image.find({ orderId })
                         .select('imageName')
                         .lean();
-                    args[0] = { ...payload, imageNames: resolveImageNames(payload.imageNames, existing.map((image) => image.imageName)) };
+                    args[0] = order?.imageRegistryLocked
+                        ? payload
+                        : { ...payload, imageNames: resolveImageNames(payload.imageNames, existing.map((image) => image.imageName)) };
                 }
                 const imageNames = [
                     ...new Set<string>(
@@ -138,7 +142,7 @@ export function productionMutation<T extends (...args: any[]) => Promise<any>>(
                         payload.notes ||
                         payload.note ||
                         payload.instruction ||
-                        args[2],
+                        (typeof args[2] === 'string' ? args[2] : undefined),
                     completedSteps: payload.completedSteps || [],
                     previousImages,
                 });

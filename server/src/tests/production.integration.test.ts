@@ -7,6 +7,11 @@ import production from '../services/production.service.js';
 import Staff from '../models/staff.model.js';
 import User from '../models/user.model.js';
 import Order from '../models/order.model.js';
+import Service from '../models/service.model.js';
+import orderService from '../services/order.service.js';
+import serviceService from '../services/service.service.js';
+import Earning from '../models/earning.model.js';
+import { resolveDroppedImages } from '../controllers/production.controller.js';
 import Image from '../models/order-image.model.js';
 import Session from '../models/production-session.model.js';
 import Event from '../models/production-event.model.js';
@@ -96,6 +101,122 @@ test('production lifecycle and competing requests on a real replica set', async 
                 String(user),
                 'Test handover',
             );
+        await t.test('adding a work process preserves existing service steps', async () => {
+            const service = await Service.create({ name: 'Fixture workflow', createdBy: admin,
+                steps: [{ name: 'Path', code: 'path', order: 0 }] });
+            const existingSteps = service.steps || [];
+            const originalId = String(existingSteps[0]?._id);
+            const updated = await serviceService.updateServiceInDB(String(service._id), {
+                steps: [...existingSteps, { name: 'Resize', code: 'resize', order: 1 }],
+            });
+            assert.equal(String(updated?.steps?.[0]?._id), originalId);
+            assert.equal(updated?.steps?.[1]?.name, 'Resize');
+        });
+        await t.test('order creation registers exact images and selected micro-services atomically', async () => {
+            const stepId = new Types.ObjectId();
+            const service = await Service.create({ name: 'Fixture editing', createdBy: admin,
+                steps: [{ _id: stepId, name: 'Retouch', code: 'retouch', order: 0 }] });
+            const names = ['SPD1308.jpg', 'SPD1312.jpg'];
+            const order = await orderService.createOrderInDB({
+                orderName: 'Fixture registered order', clientId: String(clientId), createdBy: String(admin),
+                orderDate: new Date(), deadline: new Date(Date.now() + 86400000),
+                imageQuantity: names.length, imageNames: names, perImagePrice: 0, totalPrice: 0,
+                services: [String(service._id)], requiredSteps: [{ stepId: String(stepId), name: 'Retouch', code: 'retouch', serviceId: service._id }],
+                returnFileFormat: String(new Types.ObjectId()),
+            });
+            assert.equal(order.imageRegistryLocked, true);
+            assert.deepEqual((await Image.find({ orderId: order._id }).sort({ imageName: 1 }).lean()).map((image) => image.imageName), names);
+            assert.deepEqual((await Image.findOne({ orderId: order._id }).lean())?.requiredSteps, ['Retouch']);
+            assert.equal(await Earning.countDocuments({ orderIds: order._id }), 1);
+            let response: any;
+            const res = { json(value: unknown) { response = value; return this; }, status(code: number) { response = { status: code }; return this; } };
+            await resolveDroppedImages({ body: { imageNames: names } } as any, res as any);
+            assert.equal(response.data.orderId, String(order._id));
+            assert.equal(response.data.clientId, 'CLIENT+[1]');
+            const deletedOrderId = new Types.ObjectId();
+            await Image.insertMany(names.map((imageName) => ({ orderId: deletedOrderId, imageName })));
+            await resolveDroppedImages({ body: { imageNames: [...names, 'Thumbs.db'] } } as any, res as any);
+            assert.equal(response.data.orderId, String(order._id));
+            assert.deepEqual(response.data.imageNames, names);
+            await assert.rejects(take(String(order._id), ['SPD1308.png']), /registered image/);
+            const work = await take(String(order._id), ['SPD1308.jpg']);
+            await production.finishWorkSession({ sessionId: String(work.session._id), completedSteps: ['Retouch'] }, String(userA));
+            assert.equal((await Image.findOne({ orderId: order._id, imageName: 'SPD1308.jpg' }).lean())?.status, 'pending_qc');
+            await Image.updateOne({ orderId: order._id, imageName: 'SPD1312.jpg' }, { $set: { requiredSteps: ['retouch'] } });
+            const historicalCodeImage = await take(String(order._id), ['SPD1312.jpg'], userB);
+            await production.finishWorkSession({ sessionId: String(historicalCodeImage.session._id), completedSteps: ['Retouch'] }, String(userB));
+            assert.equal((await Image.findOne({ orderId: order._id, imageName: 'SPD1312.jpg' }).lean())?.status, 'pending_qc');
+        });
+        await t.test('new orders accept only their exact registered filenames', async () => {
+            const orderId = await makeOrder(2);
+            await Order.collection.updateOne({ _id: new Types.ObjectId(orderId) }, { $set: { imageRegistryLocked: true } });
+            assert.equal((await Order.findById(orderId).lean())?.imageRegistryLocked, true);
+            await Image.insertMany(['SPD1308.jpg', 'SPD1312.jpg'].map((imageName) => ({
+                orderId, imageName, status: 'unassigned', requiredSteps: ['Edit', 'Retouch'],
+            })));
+            let response: any;
+            let statusCode = 200;
+            const res = { json(value: unknown) { response = value; return this; }, status(code: number) { statusCode = code; return this; } };
+            await resolveDroppedImages({ body: { imageNames: ['SPD1308.png'] } } as any, res as any);
+            assert.equal(statusCode, 409);
+            assert.deepEqual(response.unmatched, ['SPD1308.png']);
+            await assert.rejects(take(orderId, ['SPD1308.png']), /registered image/);
+            await assert.rejects(take(orderId, ['spd1308.jpg']), /registered image/);
+            const work = await take(orderId, ['SPD1308.jpg']);
+            assert.equal(work.lockedCount, 1);
+            await assert.rejects(take(orderId, ['SPD1308.jpg'], userB), /locked/);
+            await cancel(work.session._id);
+        });
+        await t.test('duplicate filenames require an explicit matching order', async () => {
+            const firstId = await makeOrder(1, 'First match');
+            const secondId = await makeOrder(1, 'Second match');
+            await Image.insertMany([firstId, secondId].map((orderId) => ({ orderId, imageName: 'same.jpg', requiredSteps: ['Edit'] })));
+            let response: any;
+            let statusCode = 200;
+            const res = { json(value: unknown) { response = value; return this; }, status(code: number) { statusCode = code; return this; } };
+            await resolveDroppedImages({ body: { imageNames: ['same.jpg'] } } as any, res as any);
+            assert.equal(statusCode, 409);
+            assert.deepEqual(response.candidates.map((candidate: any) => candidate.orderId).sort(), [firstId, secondId].sort());
+        });
+        await t.test('locked orders reject image count and workflow changes', async () => {
+            const id = await makeOrder(1);
+            await Order.findByIdAndUpdate(id, { imageRegistryLocked: true });
+            await assert.rejects(orderService.updateOrderInDB(id, { imageQuantity: 2 }), /Registered images/);
+            await assert.rejects(orderService.updateOrderInDB(id, { requiredSteps: [{ name: 'Resize', code: 'resize' }] }), /Registered images/);
+            assert.equal((await Order.findById(id).lean())?.imageQuantity, 1);
+        });
+        await t.test('partial work cannot bypass QC and editor cannot request bypass', async () => {
+            const id = await makeOrder(1);
+            const first = await take(id, ['qc.jpg']);
+            await assert.rejects(production.finishWorkSession({ sessionId: String(first.session._id), completedSteps: ['Edit'], qcCompleted: true }, String(userA)), /Only an Admin/);
+            await assert.rejects(production.finishWorkSession({ sessionId: String(first.session._id), completedSteps: ['Edit'], qcCompleted: true }, String(userA), true), /every required micro-service/);
+            await production.finishWorkSession({ sessionId: String(first.session._id), completedSteps: ['Edit'] }, String(userA));
+            assert.equal((await Image.findOne({ orderId: id }))?.status, 'partially_completed');
+            const second = await take(id, ['qc.jpg'], userB);
+            await production.finishWorkSession({ sessionId: String(second.session._id), completedSteps: ['Retouch'] }, String(userB));
+            assert.equal((await Image.findOne({ orderId: id }))?.status, 'pending_qc');
+        });
+        await t.test('admin finishing all steps and QC completes the image and order', async () => {
+            await Staff.collection.insertOne({ userId: admin, staffId: 'ADMIN-QC', status: 'active', inactivePeriods: [] });
+            const id = await makeOrder(1);
+            const work = await take(id, ['approved.jpg'], admin);
+            await production.finishWorkSession({ sessionId: String(work.session._id), completedSteps: ['Edit', 'Retouch'], qcCompleted: true }, String(admin), true);
+            const image = await Image.findOne({ orderId: id }).lean();
+            assert.equal(image?.status, 'completed');
+            assert.equal(String(image?.qcApprovedBy), String(admin));
+            assert.equal((await Order.findById(id).lean())?.status, 'completed');
+        });
+        await t.test('second session finishes remaining steps without submitting earlier steps again', async () => {
+            const id = await makeOrder(1);
+            await Order.updateOne({ _id: id }, { $set: { requiredSteps: ['step 1', 'step 2', 'step 3', 'step 4'].map((name, order) => ({ name, code: `step_${order + 1}` })) } });
+            const first = await take(id, ['repeat.jpg']);
+            await production.finishWorkSession({ sessionId: String(first.session._id), completedSteps: ['step 1', 'step 2'] }, String(userA));
+            const second = await take(id, ['repeat.jpg'], admin);
+            await production.finishWorkSession({ sessionId: String(second.session._id), completedSteps: ['step 3', 'step 4'], qcCompleted: true }, String(admin), true);
+            const image = await Image.findOne({ orderId: id, imageName: 'repeat.jpg' }).lean();
+            assert.deepEqual(image?.completedSteps.map((step) => step.stepName), ['step 1', 'step 2', 'step 3', 'step 4']);
+            assert.equal(image?.status, 'completed');
+        });
         await t.test(
             '500 images allowed; order capacity enforced; release and retake by both editors',
             async () => {

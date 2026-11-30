@@ -39,6 +39,7 @@ async function createOrder(req: Request, res: Response) {
             orderDate,
             deadline,
             imageQuantity,
+            imageNames,
             perImagePrice,
             totalPrice,
             services,
@@ -52,6 +53,12 @@ async function createOrder(req: Request, res: Response) {
 
         if (!userId) {
             return res.status(401).json({ message: 'Unauthorized' });
+        }
+
+        if (!Array.isArray(imageNames) || imageNames.length !== imageQuantity ||
+            imageNames.some((name) => typeof name !== 'string' || !name || name.trim() !== name || name.includes('/') || name.includes('\\')) ||
+            new Set(imageNames).size !== imageNames.length) {
+            return res.status(400).json({ message: 'Upload a unique, exact filename for every image in the order' });
         }
 
         let finalPerImagePrice = perImagePrice;
@@ -89,6 +96,7 @@ async function createOrder(req: Request, res: Response) {
             orderDate: new Date(orderDate),
             deadline: new Date(deadline),
             imageQuantity,
+            imageNames,
             perImagePrice: finalPerImagePrice,
             totalPrice: finalTotalPrice,
             services,
@@ -371,6 +379,9 @@ async function updateOrder(req: Request, res: Response) {
         });
     } catch (error) {
         console.error('Error updating order:', error);
+        if (error instanceof Error && error.message.startsWith('Registered images,')) {
+            return res.status(409).json({ message: error.message });
+        }
         return res.status(500).json({ message: 'Internal server error' });
     }
 }

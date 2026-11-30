@@ -35,6 +35,7 @@ import { productionRoute } from "./production.route.js";
 
 import { departmentRoute } from "./department.route.js";
 import { designationRoute } from "./designation.route.js";
+import { permissionRoute } from "./permission.route.js";
 
 const router: Router = Router();
 
@@ -58,6 +59,10 @@ const moduleRoutes = [
     {
         path: "/designations",
         route: designationRoute,
+    },
+    {
+        path: "/permissions",
+        route: permissionRoute,
     },
     {
         path: "/shifts",

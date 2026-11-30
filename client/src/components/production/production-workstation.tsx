@@ -2,6 +2,8 @@
 import { ScrollBox } from '@/components/shared/scroll-box';
 import { useState, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
+import { isImageFile } from '@/lib/image-file';
+import { getWorkBatchProgress } from '@/lib/work-batch-progress';
 import { toast } from 'sonner';
 import {
     Card,
@@ -40,6 +42,7 @@ import {
 import { OrderPicker } from './order-picker';
 import { ProductionActivity } from './production-activity';
 import { useProductionAccess } from '@/hooks/use-production-access';
+import { Role } from '@/constants/role';
 import { useSocket } from '@/contexts/SocketContext';
 import {
     resolveOrderSteps,
@@ -55,6 +58,8 @@ import {
     useResumeWorkSessionMutation,
     useFinishWorkSessionMutation,
     useCancelWorkSessionMutation,
+    useGetSanitizedOrdersQuery,
+    useResolveDroppedImagesMutation,
 } from '@/redux/features/production/productionApi';
 
 const errorMessage = (error: unknown) =>
@@ -109,14 +114,20 @@ export function ProductionWorkstation() {
     const running = active?.status === 'active' ? active : null;
     const held = heldQuery.data?.data || [];
     const [order, setOrder] = useState<ISanitizedProductionOrder | null>(null);
+    const [confirmStart, setConfirmStart] = useState(false);
+    const [resolveDropped, resolveState] = useResolveDroppedImagesMutation();
+    const ordersQuery = useGetSanitizedOrdersQuery({ includeCompleted: false });
     const [status, setStatus] = useState('all');
     const [staged, setStaged] = useState<string[]>([]);
+    const [matchingOrders, setMatchingOrders] = useState<{ orderId: string; orderName: string; clientId: string }[]>([]);
+    const [matchingNames, setMatchingNames] = useState<string[]>([]);
     const [search, setSearch] = useState('');
     const [visibleCount, setVisibleCount] = useState(100);
     const [stagedSearch, setStagedSearch] = useState('');
     const [history, setHistory] = useState<string | null>(null);
     const [dialog, setDialog] = useState<WorkDialog | null>(null);
     const [steps, setSteps] = useState<string[]>([]);
+    const [qcCompleted, setQcCompleted] = useState(false);
     const [note, setNote] = useState('');
     const [releaseAll, setReleaseAll] = useState(true);
     const [releaseNames, setReleaseNames] = useState<string[]>([]);
@@ -142,6 +153,12 @@ export function ProductionWorkstation() {
     );
     const images = imagesQuery.currentData?.data?.images || [];
     const summary = imagesQuery.currentData?.data?.summary;
+    const workSteps = dialog?.type === 'submit'
+        ? resolveOrderSteps(orderOf(dialog.session)?.requiredSteps)
+        : [];
+    const workProgress = dialog?.type === 'submit' && !imagesQuery.isFetching && !imagesQuery.isError
+        ? getWorkBatchProgress(dialog.session.imageNames, images, workSteps, steps)
+        : null;
     const blockedStems = new Set(images
         .filter((image) => image.currentSessionId || ['pending_qc', 'completed'].includes(image.status))
         .map((image) => image.imageName.replace(/\.[^.]+$/, '')));
@@ -276,17 +293,7 @@ export function ProductionWorkstation() {
         imagesQuery.refetch,
     ]);
     const addNames = (names: string[]) => {
-        let matched = 0;
-        const resolved = names.map((raw) => {
-            const name = raw.trim();
-            if (registered.has(name)) return name;
-            const matches = byStem.get(name.replace(/\.[^.]+$/, '')) || [];
-            if (matches.length === 1) {
-                matched++;
-                return matches[0];
-            }
-            return name;
-        });
+        const resolved = names;
         const rejected = resolved.filter((name) => {
             const image = imageByName.get(name);
             return image && (image.currentSessionId ||
@@ -301,11 +308,37 @@ export function ProductionWorkstation() {
             ]),
         ]);
         if (rejected.length) toast.error(`${rejected.length} image${rejected.length === 1 ? ' is' : 's are'} already locked or submitted. Ask your Team Leader for revision if needed.`);
-        if (matched && !rejected.length) toast.info(`${matched} filename${matched === 1 ? '' : 's'} matched registered images; their existing records will be used.`);
+    };
+    const identifyFiles = async (names: string[]) => {
+        setMatchingOrders([]);
+        setMatchingNames([]);
+        setInlineError('');
+        try {
+            const result = await resolveDropped({ imageNames: names }).unwrap();
+            const found = ordersQuery.data?.data.find((item) => item._id === result.data.orderId);
+            if (!found) { toast.error('Matched order is not available. Refresh the order list.'); return; }
+            changeOrder(found);
+            setStaged(result.data.imageNames);
+        } catch (error) {
+            const data = (error as { data?: { message?: string; unmatched?: string[]; candidates?: { orderId: string; orderName: string; clientId: string }[] } })?.data;
+            if (data?.candidates?.length) { setMatchingOrders(data.candidates); setMatchingNames(names); }
+            else {
+                const message = data?.unmatched?.length
+                    ? `Not registered: ${data.unmatched.slice(0, 5).join(', ')}${data.unmatched.length > 5 ? ` and ${data.unmatched.length - 5} more` : ''}. The full filename and extension must match the order exactly.`
+                    : data?.message || 'Could not match files';
+                setInlineError(message);
+                toast.error(message);
+            }
+        }
     };
     const dropzone = useDropzone({
-        disabled: !order || !!running || busy || !summary || imagesQuery.isError,
-        onDrop: (files) => addNames(files.map((f) => f.name)),
+        disabled: !!running || busy || resolveState.isLoading,
+        onDrop: (files) => {
+            const images = files.filter(isImageFile);
+            if (images.length !== files.length) toast.info(`${files.length - images.length} non-image file(s) ignored.`);
+            if (images.length) void identifyFiles(images.map((file) => file.name));
+            else setInlineError('Choose image files to identify an order.');
+        },
     });
     const releaseDropzone = useDropzone({
         disabled: dialog?.stage !== 'details' || dialog.type !== 'release' || releaseAll || busy,
@@ -352,8 +385,10 @@ export function ProductionWorkstation() {
         type: 'release' | 'submit',
         session: IProductionWorkSession,
     ) => {
+        if (type === 'submit') void imagesQuery.refetch();
         setDialog({ stage: 'confirm', type, origin: type, session });
         setSteps([]);
+        setQcCompleted(false);
         setNote('');
         setInlineError('');
         setReleaseAll(true);
@@ -366,12 +401,15 @@ export function ProductionWorkstation() {
         setReleaseNames([]);
         setReleaseError('');
         setSteps([]);
+        setQcCompleted(false);
         setNote('');
         setInlineError('');
         setDialog({ ...dialog, stage: 'details', type: all ? dialog.type : 'release' });
     };
     const submitDialog = async () => {
         if (!dialog || dialog.stage !== 'details') return;
+        const reviewReady = !!workProgress?.readyForReview;
+        const bypassReview = qcCompleted && reviewReady;
         const ok = await run(
             () =>
                 dialog.type === 'release'
@@ -383,13 +421,16 @@ export function ProductionWorkstation() {
                     : finish({
                           sessionId: dialog.session._id,
                           completedSteps: steps,
+                          qcCompleted: bypassReview,
                           notes: note || undefined,
                       }).unwrap(),
             dialog.type === 'release'
                 ? releaseAll
                     ? 'All images released. Anyone can take them now.'
                     : `${releaseNames.length} image(s) released. ${dialog.session.imageCount - releaseNames.length} remain assigned to you.`
-                : 'Work saved. Completed images go to quality check; remaining work is available.',
+                : bypassReview ? 'Work and Quality Check completed.'
+                    : reviewReady ? 'Work submitted for Quality Check. Awaiting review.'
+                    : 'Completed steps saved. Remaining work is available.',
         );
         if (ok) setDialog(null);
     };
@@ -571,6 +612,17 @@ export function ProductionWorkstation() {
                                 }}
                                 disabled={busy}
                             />
+                            {!!matchingOrders.length && <div role="alert" className="space-y-2 rounded-lg border p-3">
+                                <p className="text-sm font-medium">These filenames appear in multiple orders. Choose the matching order:</p>
+                                {matchingOrders.map((candidate) => <Button key={candidate.orderId} type="button" variant="outline" className="mr-2" onClick={() => {
+                                    const found = ordersQuery.data?.data.find((item) => item._id === candidate.orderId);
+                                    if (!found) { toast.error('This order is not available to take.'); return; }
+                                    changeOrder(found);
+                                    setStaged(matchingNames);
+                                    setMatchingOrders([]);
+                                    setMatchingNames([]);
+                                }}>{candidate.orderName} · {candidate.clientId}</Button>)}
+                            </div>}
                             {order && (
                                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/50 p-4">
                                     <div className="space-y-1">
@@ -602,6 +654,11 @@ export function ProductionWorkstation() {
                             )}
                         </CardContent>
                     </Card>
+                    <div {...dropzone.getRootProps()} className="cursor-pointer rounded-lg border-2 border-dashed p-7 text-center hover:bg-muted/40">
+                        <input {...dropzone.getInputProps()} aria-label="Choose order image files" />
+                        <UploadCloud className="mx-auto mb-2 size-7" />
+                        Drop image files to identify their order and client automatically.
+                    </div>
                     {order && (
                         <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
                             <Card>
@@ -742,25 +799,6 @@ export function ProductionWorkstation() {
                                                     remaining)
                                                 </Button>
                                             )}
-                                            <div
-                                                {...dropzone.getRootProps()}
-                                                className={`cursor-pointer rounded-lg border-2 border-dashed p-7 text-center transition-colors ${dropzone.isDragActive ? 'border-primary bg-primary/5' : 'hover:bg-muted/40'}`}
-                                            >
-                                                <input
-                                                    {...dropzone.getInputProps()}
-                                                    aria-label="Choose image files"
-                                                />
-                                                <UploadCloud className="mx-auto mb-3 size-7 text-muted-foreground" />
-                                                <p className="font-medium">
-                                                    Drop images here or click to
-                                                    choose
-                                                </p>
-                                                <p className="mt-1 text-sm text-muted-foreground">
-                                                    Only filenames are
-                                                    registered. Files stay on
-                                                    your computer.
-                                                </p>
-                                            </div>
                                             {!!skippedNames.length && (
                                                 <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
                                                     <p className="font-medium text-destructive">{skippedNames.length} file(s) were not added because they are locked or already submitted.</p>
@@ -955,7 +993,22 @@ export function ProductionWorkstation() {
                                             imagesQuery.isError ||
                                             !summary
                                         }
-                                        onClick={async () => {
+                                        onClick={() => setConfirmStart(true)}
+                                    >
+                                        <Play className="size-4" />
+                                        {startState.isLoading
+                                            ? 'Taking images…'
+                                            : `Take ${staged.length || ''} images & start`}
+                                    </Button>
+                                    <Dialog open={confirmStart} onOpenChange={setConfirmStart}>
+                                        <DialogContent>
+                                            <DialogHeader><DialogTitle>Confirm this order</DialogTitle><DialogDescription>Check the matched order and client before starting work.</DialogDescription></DialogHeader>
+                                            <p>Order Name: <strong>{order.orderName}</strong></p>
+                                            <p>Client ID: <strong>{order.clientId?.clientId || 'Unknown'}</strong></p>
+                                            <p>{staged.length} exact filenames selected</p>
+                                            <DialogFooter>
+                                                <Button variant="outline" onClick={() => setConfirmStart(false)}>Cancel</Button>
+                                                <Button disabled={busy || blocked || !order.clientId?.clientId} onClick={async () => {
                                             const ok = await run(
                                                 () =>
                                                     start({
@@ -967,14 +1020,12 @@ export function ProductionWorkstation() {
                                             if (ok) {
                                                 setStaged([]);
                                                 setSkippedNames([]);
+                                                setConfirmStart(false);
                                             }
-                                        }}
-                                    >
-                                        <Play className="size-4" />
-                                        {startState.isLoading
-                                            ? 'Taking images…'
-                                            : `Take ${staged.length || ''} images & start`}
-                                    </Button>
+                                                }}>Yes, start work</Button>
+                                            </DialogFooter>
+                                        </DialogContent>
+                                    </Dialog>
                                     {!!staged.length && (
                                         <Button
                                             variant="ghost"
@@ -1151,16 +1202,24 @@ export function ProductionWorkstation() {
                     )}
                     {dialog?.type === 'submit' && (
                         <div className="space-y-3">
-                            {resolveOrderSteps(
-                                orderOf(dialog.session)?.requiredSteps,
-                            ).map((step) => (
+                            {!workProgress && <div role="status" className="text-sm text-muted-foreground">
+                                {imagesQuery.isError ? <>
+                                    Could not load saved image progress.{' '}
+                                    <Button type="button" size="sm" variant="outline" onClick={() => { void imagesQuery.refetch(); }}>Retry</Button>
+                                </> : 'Loading saved image progress…'}
+                            </div>}
+                            {workSteps.map((step) => {
+                                const doneCount = workProgress?.completedCount[step.name] || 0;
+                                const alreadyDone = !!workProgress && doneCount === dialog.session.imageCount;
+                                return (
                                 <label
                                     key={step.name}
                                     className="flex cursor-pointer items-center gap-3 rounded-lg border p-3"
                                 >
                                     <Checkbox
-                                        checked={steps.includes(step.name)}
-                                        onCheckedChange={(checked) =>
+                                        checked={alreadyDone || steps.includes(step.name)}
+                                        disabled={!workProgress || alreadyDone}
+                                        onCheckedChange={(checked) => {
                                             setSteps((prev) =>
                                                 checked
                                                     ? [...prev, step.name]
@@ -1168,12 +1227,25 @@ export function ProductionWorkstation() {
                                                           (n) =>
                                                               n !== step.name,
                                                       ),
-                                            )
-                                        }
+                                            );
+                                            if (!checked) setQcCompleted(false);
+                                        }}
                                     />
-                                    <span className="text-sm">{step.name}</span>
+                                    <span className="text-sm">{step.name}
+                                        {alreadyDone && <span className="block text-xs text-muted-foreground">Already done on all {dialog.session.imageCount} images</span>}
+                                        {!alreadyDone && doneCount > 0 && <span className="block text-xs text-muted-foreground">Already done on {doneCount} of {dialog.session.imageCount} images; select to finish the rest</span>}
+                                    </span>
                                 </label>
-                            ))}
+                            );})}
+                            {workProgress && <p role="status" className="rounded-md border px-3 py-2 text-sm">
+                                {workProgress.readyForReview
+                                    ? qcCompleted ? 'After saving: all work and Quality Check complete; no separate review.' : 'After saving: sent to Quality Check, awaiting review.'
+                                    : 'After saving: work remains; these images will not go to Quality Check yet.'}
+                            </p>}
+                            {[Role.ADMIN, Role.SUPER_ADMIN].includes(access.userRole as Role) && <label className="flex cursor-pointer items-center gap-3 rounded-lg border p-3">
+                                <Checkbox checked={qcCompleted && !!workProgress?.readyForReview} disabled={!workProgress?.readyForReview} onCheckedChange={(checked) => setQcCompleted(checked === true)} />
+                                <span className="text-sm">I completed Quality Check too — no separate review needed</span>
+                            </label>}
                         </div>
                     )}
                     <div className="space-y-2">
@@ -1208,7 +1280,7 @@ export function ProductionWorkstation() {
                         <Button
                             disabled={
                                 busy ||
-                                (dialog?.type === 'submit' && !steps.length) ||
+                                (dialog?.type === 'submit' && (!workProgress || !steps.length)) ||
                                 (dialog?.type === 'release' && !releaseAll && !releaseNames.length)
                             }
                             onClick={submitDialog}
@@ -1228,15 +1300,15 @@ export function ProductionWorkstation() {
                     if (!open) setHistory(null);
                 }}
             >
-                <DialogContent className="sm:max-w-2xl">
-                    <DialogHeader>
+                <DialogContent className="flex max-h-[85vh] min-w-0 flex-col overflow-hidden sm:max-w-2xl">
+                    <DialogHeader className="shrink-0">
                         <DialogTitle>Order activity</DialogTitle>
                         <DialogDescription>
                             The work trail for this order, in Bangladesh time.
                         </DialogDescription>
                     </DialogHeader>
                     {history && (
-                        <ScrollBox maxHeight="65vh">
+                        <ScrollBox maxHeight="65vh" className="min-h-0 min-w-0 pr-1">
                             <ProductionActivity key={history} orderId={history} />
                         </ScrollBox>
                     )}

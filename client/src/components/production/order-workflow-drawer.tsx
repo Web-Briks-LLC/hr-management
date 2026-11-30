@@ -26,7 +26,6 @@ import {
     CheckCircle2,
     AlertCircle,
     Calendar,
-    ArrowRight,
     Sparkles,
     History,
     RotateCcw,
@@ -66,8 +65,8 @@ export function OrderWorkflowDrawer({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="max-w-2xl">
-                <DialogHeader>
+            <DialogContent className="flex h-[min(90vh,52rem)] max-h-[90vh] min-w-0 flex-col overflow-hidden sm:max-w-2xl">
+                <DialogHeader className="shrink-0 border-b pb-4">
                     <div className="flex items-center gap-2">
                         <div className="p-2 rounded-lg bg-primary/10 text-primary">
                             <Clock className="h-5 w-5" />
@@ -83,7 +82,7 @@ export function OrderWorkflowDrawer({
                     </div>
                 </DialogHeader>
 
-                <ScrollBox maxHeight="65vh">
+                <ScrollBox maxHeight="100%" className="-mr-6 min-h-0 min-w-0 flex-1 pr-6">
                 {isLoading ? (
                     <div className="space-y-4 py-4">
                         <Skeleton className="h-20 w-full rounded-xl" />
@@ -164,7 +163,7 @@ export function OrderWorkflowDrawer({
                                                 {ws.completedSteps.length > 0 && (
                                                     <>
                                                         {' '}&middot; steps submitted:{' '}
-                                                        <span className="text-foreground">
+                                                        <span className="break-words text-foreground">
                                                             {ws.completedSteps.join(', ')}
                                                         </span>
                                                     </>
@@ -230,8 +229,9 @@ export function OrderWorkflowDrawer({
 
                         {/* Shift Timeline Stepper */}
                         <div className="space-y-4">
-                            <h4 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                                <Layers className="h-4 w-4 text-primary" /> Shift Production Log Journey ({logs.length} entries)
+                            <h4 className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                                <Layers className="h-4 w-4 shrink-0 text-primary" />
+                                <span className="break-words">Shift production logs ({logs.length})</span>
                             </h4>
 
                             {logs.length === 0 ? (
@@ -249,13 +249,13 @@ export function OrderWorkflowDrawer({
                                     {logs.map((log, index) => {
                                         const statusMeta = STATUS_LABELS[log.status] || STATUS_LABELS['in_progress'];
                                         return (
-                                            <div key={log._id || index} className="relative group">
+                                            <div key={log._id || index} className="relative group min-w-0">
                                                 {/* Timeline Node Dot */}
                                                 <div className="absolute -left-[27px] top-1 h-5 w-5 rounded-full bg-background border-2 border-primary flex items-center justify-center shadow-xs">
                                                     <div className="h-2 w-2 rounded-full bg-primary" />
                                                 </div>
 
-                                                <div className="p-4 rounded-xl bg-card border border-border shadow-xs space-y-3 transition-all hover:border-primary/40">
+                                                <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-card p-4 shadow-xs space-y-3 transition-all hover:border-primary/40">
                                                     {/* Header: Shift, Date, Status */}
                                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                                         <div className="flex items-center gap-2">
@@ -278,22 +278,16 @@ export function OrderWorkflowDrawer({
                                                     {/* Images Completed & Team Leader */}
                                                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs py-1">
                                                         <div>
-                                                            <span className="text-muted-foreground block">Images Edited</span>
+                                                            <span className="text-muted-foreground block">Images processed</span>
                                                             <span className="text-base font-extrabold text-foreground">
                                                                 {log.completedQuantity}
-                                                                {log.targetQuantity ? (
-                                                                    <span className="text-xs font-normal text-muted-foreground">
-                                                                        {' '}
-                                                                        / {log.targetQuantity} target
-                                                                    </span>
-                                                                ) : null}
                                                             </span>
                                                         </div>
                                                         <div>
-                                                            <span className="text-muted-foreground block">Shift In-charge</span>
+                                                            <span className="text-muted-foreground block">Shift lead</span>
                                                             <span className="font-semibold text-foreground flex items-center gap-1 mt-0.5">
                                                                 <User className="h-3 w-3 text-muted-foreground" />
-                                                                {log.teamLeaderId?.name || 'Team Leader'}
+                                                                <span className="break-words">{log.teamLeaderId?.name || 'Team Leader'}</span>
                                                             </span>
                                                         </div>
                                                         {log.qc && (
@@ -334,7 +328,7 @@ export function OrderWorkflowDrawer({
                                                             <span className="text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1 mb-1">
                                                                 <CheckCircle2 className="h-3.5 w-3.5" /> Shift Handover Note
                                                             </span>
-                                                            <p className="text-muted-foreground">{log.handoverNotes}</p>
+                                                            <p className="break-words whitespace-pre-wrap text-muted-foreground">{log.handoverNotes}</p>
                                                         </div>
                                                     )}
 
@@ -344,7 +338,7 @@ export function OrderWorkflowDrawer({
                                                             <span className="text-amber-700 dark:text-amber-400 font-bold flex items-center gap-1 mb-1">
                                                                 <AlertCircle className="h-3.5 w-3.5" /> Bottleneck / Issue
                                                             </span>
-                                                            <p className="text-muted-foreground">{log.bottlenecks}</p>
+                                                            <p className="break-words whitespace-pre-wrap text-muted-foreground">{log.bottlenecks}</p>
                                                         </div>
                                                     )}
                                                 </div>
