@@ -649,7 +649,7 @@ export function OrderForm({
             return false;
         }
 
-        if (!defaultValues && imageNames.length !== imageQuantity) {
+        if (!defaultValues && imageNames.length > 0 && imageNames.length !== imageQuantity) {
             setErrors({ imageNames: `Add exactly ${imageQuantity} image files (${imageNames.length} selected).` });
             return false;
         }
@@ -690,7 +690,7 @@ export function OrderForm({
         <form id={formId} onSubmit={handleFormSubmit} className="space-y-5">
                     {lockedRegistry && <p className="rounded-md border p-3 text-sm text-muted-foreground">This order's client, image count and work process are fixed because its filenames are registered. You can still update its other details.</p>}
                     {!defaultValues && <div className="space-y-2">
-                        <Label>Order image files <span className="text-destructive">*</span></Label>
+                        <Label>Order image files <span className="text-muted-foreground">(optional)</span></Label>
                         <input ref={imageInputRef} type="file" accept="image/*,.psd,.psb,.ai,.eps,.dng,.cr2,.nef,.arw" multiple className="hidden" onChange={(event) => {
                             addImageFiles(Array.from(event.target.files || []));
                             event.target.value = '';
@@ -699,7 +699,7 @@ export function OrderForm({
                             event.preventDefault();
                             addImageFiles(Array.from(event.dataTransfer.files));
                         }} className="rounded-md border border-dashed p-5 text-center text-sm text-muted-foreground cursor-pointer">
-                            Drop image files here or click to choose files. Quantity updates automatically. Only filenames are registered; production files must match each full name and extension exactly.
+                            Drop image files here or click to choose files. If no files are added, you can select the order manually in Production. Only filenames are registered; production files must match each full name and extension exactly.
                         </div>
                         <div className="flex items-center justify-between text-xs text-muted-foreground"><span>{imageNames.length} / {imageQuantity} filenames added</span><Button type="button" size="sm" variant="ghost" onClick={() => changeImageNames([])}>Clear</Button></div>
                         <div className="max-h-28 overflow-auto text-xs">{imageNames.map((name, index) => <div key={`${name}-${index}`} className="flex justify-between py-0.5"><span>{index + 1}. {name}</span><button type="button" aria-label={`Remove ${name}`} onClick={() => changeImageNames(imageNames.filter((_, i) => i !== index))}><X className="h-3 w-3" /></button></div>)}</div>

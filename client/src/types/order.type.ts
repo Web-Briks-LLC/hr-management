@@ -84,6 +84,7 @@ export interface IOrder {
     deadline: string;
     originalDeadline?: string;
     imageQuantity: number;
+    imageNames?: string[];
     imageRegistryLocked?: boolean;
     perImagePrice: number;
     totalPrice: number;
@@ -137,6 +138,7 @@ export interface CreateOrderInput {
     orderDate: string;
     deadline: string;
     imageQuantity: number;
+    imageNames?: string[];
     perImagePrice: number;
     totalPrice: number;
     services: string[];

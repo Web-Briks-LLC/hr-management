@@ -47,8 +47,8 @@ export const createOrderSchema = z.object({
         }),
     imageNames: z
         .array(z.string().min(1))
-        .min(1, 'Add order image filenames')
-        .refine((names) => new Set(names).size === names.length, 'Duplicate filenames are not allowed'),
+        .optional()
+        .refine((names) => !names || new Set(names).size === names.length, 'Duplicate filenames are not allowed'),
     perImagePrice: z
         .number()
         .min(0, 'Per image price must be positive')

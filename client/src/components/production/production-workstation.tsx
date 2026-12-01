@@ -121,6 +121,7 @@ export function ProductionWorkstation() {
     const [staged, setStaged] = useState<string[]>([]);
     const [matchingOrders, setMatchingOrders] = useState<{ orderId: string; orderName: string; clientId: string }[]>([]);
     const [matchingNames, setMatchingNames] = useState<string[]>([]);
+    const [pendingManualNames, setPendingManualNames] = useState<string[]>([]);
     const [search, setSearch] = useState('');
     const [visibleCount, setVisibleCount] = useState(100);
     const [stagedSearch, setStagedSearch] = useState('');
@@ -134,6 +135,7 @@ export function ProductionWorkstation() {
     const [releaseError, setReleaseError] = useState('');
     const [skippedNames, setSkippedNames] = useState<string[]>([]);
     const [inlineError, setInlineError] = useState('');
+    const [inlineWarning, setInlineWarning] = useState('');
     const [start, startState] = useStartWorkSessionMutation();
     const [pause, pauseState] = usePauseWorkSessionMutation();
     const [resume, resumeState] = useResumeWorkSessionMutation();
@@ -313,6 +315,7 @@ export function ProductionWorkstation() {
         setMatchingOrders([]);
         setMatchingNames([]);
         setInlineError('');
+        setInlineWarning('');
         try {
             const result = await resolveDropped({ imageNames: names }).unwrap();
             const found = ordersQuery.data?.data.find((item) => item._id === result.data.orderId);
@@ -326,8 +329,15 @@ export function ProductionWorkstation() {
                 const message = data?.unmatched?.length
                     ? `Not registered: ${data.unmatched.slice(0, 5).join(', ')}${data.unmatched.length > 5 ? ` and ${data.unmatched.length - 5} more` : ''}. The full filename and extension must match the order exactly.`
                     : data?.message || 'Could not match files';
-                setInlineError(message);
-                toast.error(message);
+                if (data?.unmatched?.length) {
+                    const warning = `${message} Select the order manually to continue.`;
+                    setPendingManualNames(names);
+                    setInlineWarning(warning);
+                    toast.warning('Files are not registered. Select an order manually to continue.');
+                } else {
+                    setInlineError(message);
+                    toast.error(message);
+                }
             }
         }
     };
@@ -336,7 +346,10 @@ export function ProductionWorkstation() {
         onDrop: (files) => {
             const images = files.filter(isImageFile);
             if (images.length !== files.length) toast.info(`${files.length - images.length} non-image file(s) ignored.`);
-            if (images.length) void identifyFiles(images.map((file) => file.name));
+            if (images.length) {
+                const names = images.map((file) => file.name);
+                void (order ? addNames(names) : identifyFiles(names));
+            }
             else setInlineError('Choose image files to identify an order.');
         },
     });
@@ -361,12 +374,14 @@ export function ProductionWorkstation() {
     });
     const changeOrder = (next: ISanitizedProductionOrder | null) => {
         setOrder(next);
-        setStaged([]);
+        setStaged(pendingManualNames);
+        setPendingManualNames([]);
         setSkippedNames([]);
         setSearch('');
         setVisibleCount(100);
         setStagedSearch('');
         setInlineError('');
+        setInlineWarning('');
     };
     const run = async (operation: () => Promise<unknown>, success: string) => {
         setInlineError('');
@@ -471,6 +486,12 @@ export function ProductionWorkstation() {
                 <Alert variant="destructive">
                     <AlertTitle>That did not work</AlertTitle>
                     <AlertDescription>{inlineError}</AlertDescription>
+                </Alert>
+            )}
+            {inlineWarning && !dialog && (
+                <Alert className="border-amber-500/50 bg-amber-500/10 text-amber-700 dark:border-amber-400/50 dark:bg-amber-400/10 dark:text-amber-300">
+                    <AlertTitle className="text-amber-700 dark:text-amber-300">Manual order selection needed</AlertTitle>
+                    <AlertDescription className="text-amber-700/90 dark:text-amber-300/90">{inlineWarning}</AlertDescription>
                 </Alert>
             )}
             {running ? (
@@ -657,7 +678,9 @@ export function ProductionWorkstation() {
                     <div {...dropzone.getRootProps()} className="cursor-pointer rounded-lg border-2 border-dashed p-7 text-center hover:bg-muted/40">
                         <input {...dropzone.getInputProps()} aria-label="Choose order image files" />
                         <UploadCloud className="mx-auto mb-2 size-7" />
-                        Drop image files to identify their order and client automatically.
+                        {order
+                            ? 'Drop image files to add them to the selected order.'
+                            : 'Drop image files to identify their order and client automatically.'}
                     </div>
                     {order && (
                         <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
@@ -1308,7 +1331,7 @@ export function ProductionWorkstation() {
                         </DialogDescription>
                     </DialogHeader>
                     {history && (
-                        <ScrollBox maxHeight="65vh" className="min-h-0 min-w-0 pr-1">
+                        <ScrollBox maxHeight="65vh" className="-mr-6 min-h-0 min-w-0 pr-6">
                             <ProductionActivity key={history} orderId={history} />
                         </ScrollBox>
                     )}

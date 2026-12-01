@@ -39,7 +39,7 @@ async function createOrder(req: Request, res: Response) {
             orderDate,
             deadline,
             imageQuantity,
-            imageNames,
+            imageNames = [],
             perImagePrice,
             totalPrice,
             services,
@@ -55,7 +55,7 @@ async function createOrder(req: Request, res: Response) {
             return res.status(401).json({ message: 'Unauthorized' });
         }
 
-        if (!Array.isArray(imageNames) || imageNames.length !== imageQuantity ||
+        if (!Array.isArray(imageNames) || (imageNames.length > 0 && imageNames.length !== imageQuantity) ||
             imageNames.some((name) => typeof name !== 'string' || !name || name.trim() !== name || name.includes('/') || name.includes('\\')) ||
             new Set(imageNames).size !== imageNames.length) {
             return res.status(400).json({ message: 'Upload a unique, exact filename for every image in the order' });

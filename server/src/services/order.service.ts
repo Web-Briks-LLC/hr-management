@@ -18,7 +18,7 @@ interface CreateOrderData {
     orderDate: Date;
     deadline: Date;
     imageQuantity: number;
-    imageNames: string[];
+    imageNames?: string[];
     perImagePrice: number;
     totalPrice: number;
     services: string[];
@@ -83,8 +83,8 @@ async function createOrderInDB(data: CreateOrderData): Promise<IOrder> {
     session.startTransaction();
 
     try {
-        const names = data.imageNames;
-        if (names.length !== data.imageQuantity || names.some((name) => !name || name.trim() !== name) || new Set(names).size !== names.length) {
+        const names = data.imageNames || [];
+        if ((names.length > 0 && names.length !== data.imageQuantity) || names.some((name) => !name || name.trim() !== name) || new Set(names).size !== names.length) {
             throw new Error('Image filenames must be unique and match the order quantity');
         }
         const servicesDocs = await ServiceModel.find({ _id: { $in: data.services } }).session(session).lean();
@@ -111,7 +111,7 @@ async function createOrderInDB(data: CreateOrderData): Promise<IOrder> {
         const orderData = {
             ...data,
             requiredSteps: resolvedSteps,
-            imageRegistryLocked: true,
+            imageRegistryLocked: names.length > 0,
             revisionCount: 0,
             revisionInstructions: [],
             timeline: [
@@ -128,11 +128,13 @@ async function createOrderInDB(data: CreateOrderData): Promise<IOrder> {
         const orders = await (OrderModel as any).create([orderData], { session });
         const order = orders[0];
 
-        await OrderImageModel.insertMany(names.map((imageName) => ({
-            orderId: order._id,
-            imageName,
-            requiredSteps: resolvedSteps.map((step) => step.name),
-        })), { session });
+        if (names.length) {
+            await OrderImageModel.insertMany(names.map((imageName) => ({
+                orderId: order._id,
+                imageName,
+                requiredSteps: resolvedSteps.map((step) => step.name),
+            })), { session });
+        }
 
         // Auto-create or update monthly earning for this order
         const client = await ClientModel.findById(data.clientId).session(session).lean();
