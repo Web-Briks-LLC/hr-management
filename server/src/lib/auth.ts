@@ -1,6 +1,9 @@
 import { betterAuth } from 'better-auth';
+import type { BetterAuthOptions } from 'better-auth';
 import { mongodbAdapter } from 'better-auth/adapters/mongodb';
+import { customSession } from 'better-auth/plugins';
 import { client } from './db.js';
+import { checkStaffSession, staffAccessOptions } from './staff-access.js';
 import emailService from '../services/email.service.js';
 import envConfig from '../config/env.config.js';
 import { Role } from '../constants/role.js';
@@ -9,7 +12,8 @@ const { db_name, better_auth_secret, trusted_origins } = envConfig;
 const mongoClient = await client();
 const db = mongoClient.db(db_name);
 
-export const auth = betterAuth({
+const options = {
+    ...staffAccessOptions,
     secret: better_auth_secret,
     database: mongodbAdapter(db, {
         client: mongoClient,
@@ -67,4 +71,9 @@ export const auth = betterAuth({
         },
     },
     trustedOrigins: trusted_origins.split(','),
+} satisfies BetterAuthOptions;
+
+export const auth = betterAuth({
+    ...options,
+    plugins: [customSession(checkStaffSession, options)],
 });

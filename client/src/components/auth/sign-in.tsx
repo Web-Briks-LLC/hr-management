@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
-import { sendVerificationEmail, signIn } from '@/lib/auth-client';
+import { isStaffAccessError, sendVerificationEmail, signIn, useSession } from '@/lib/auth-client';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { useRouter } from 'next/navigation';
@@ -34,6 +34,7 @@ const signinValidationSchema = z.object({
 
 export default function SigninForm() {
     const router = useRouter();
+    const { error: sessionError } = useSession();
     const form = useForm<z.infer<typeof signinValidationSchema>>({
         resolver: zodResolver(signinValidationSchema),
         defaultValues: {
@@ -45,6 +46,8 @@ export default function SigninForm() {
 
     const [showPassword, setShowPassword] = useState(false);
     const isLoading = form.formState.isSubmitting;
+    const accessMessage = form.formState.errors.root?.staffAccess?.message ??
+        (isStaffAccessError(sessionError) ? sessionError.message : undefined);
 
     const handleShowPassword = () => {
         setShowPassword(!showPassword);
@@ -59,7 +62,9 @@ export default function SigninForm() {
             });
 
             if (res.error) {
-                if (res.error.code === 'EMAIL_NOT_VERIFIED') {
+                if (isStaffAccessError(res.error)) {
+                    form.setError('root.staffAccess', { message: res.error.message });
+                } else if (res.error.code === 'EMAIL_NOT_VERIFIED') {
                     toast.error('Please verify your email before signing in.', {
                         action: {
                             label: 'Resend',
@@ -112,6 +117,11 @@ export default function SigninForm() {
                     </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-6">
+                    {accessMessage && (
+                        <p role="alert" className="text-sm text-destructive">
+                            {accessMessage}
+                        </p>
+                    )}
                     <div className="grid gap-3">
                         <Label htmlFor="email">
                             Email <span className="text-destructive">*</span>

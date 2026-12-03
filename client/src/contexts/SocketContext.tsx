@@ -102,7 +102,6 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             socketInstance.on("connect", () => {
                 setIsConnected(true);
                 console.log("Socket connected:", socketInstance.id);
-                socketInstance.emit("authenticate", session.user.id);
             });
 
             socketInstance.on("disconnect", () => {

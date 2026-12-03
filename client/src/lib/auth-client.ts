@@ -13,6 +13,12 @@ export const authClient = createAuthClient({
     ],
 });
 
+export function isStaffAccessError(error: unknown): error is { code: string; message: string } {
+    return typeof error === 'object' && error !== null &&
+        'code' in error && (error.code === 'STAFF_INACTIVE' || error.code === 'STAFF_TERMINATED') &&
+        'message' in error && typeof error.message === 'string';
+}
+
 export const {
     signIn,
     signOut,

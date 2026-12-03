@@ -14,7 +14,7 @@ import { assertEmployedOn, employmentExpr, employmentEnd } from '../utils/employ
 import { freezeInactiveWorkSessions } from './employment-timers.service.js';
 import OrderImageModel from '../models/order-image.model.js';
 import ProductionWorkSessionModel from '../models/production-session.model.js';
-import { getIO } from '../socket.js';
+import { emitToPortal } from '../socket.js';
 import { startOfDay, endOfDay, startOfWeek, endOfWeek } from 'date-fns';
 
 import type {
@@ -37,14 +37,7 @@ const notifyProductionUpdate = (event: string, payload: any) => {
         pending.push(() => productionNotifications.run(undefined as any, () => notifyProductionUpdate(event, payload)));
         return;
     }
-    try {
-        const io = getIO();
-        if (io) {
-            io.emit(event, payload);
-        }
-    } catch {
-        // Socket might not be initialized in test or script context
-    }
+    void emitToPortal(event, payload);
 };
 
 const queueUserNotification = (data: Parameters<typeof notificationService.createNotification>[0]) => {

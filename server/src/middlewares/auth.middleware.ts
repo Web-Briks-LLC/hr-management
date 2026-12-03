@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
+import { APIError } from 'better-auth/api';
 import { auth } from '../lib/auth.js';
 
 export async function requireAuth(
@@ -26,6 +27,13 @@ export async function requireAuth(
         next();
         return;
     } catch (error) {
+        if (error instanceof APIError && error.statusCode === 403) {
+            return res.status(403).json({
+                success: false,
+                code: error.body?.code,
+                message: error.message,
+            });
+        }
         return res.status(401).json({
             success: false,
             message: 'Invalid or expired token.',

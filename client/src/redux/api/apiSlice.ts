@@ -1,11 +1,20 @@
 import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
+import { authClient, isStaffAccessError } from "@/lib/auth-client";
+
+const baseQuery = fetchBaseQuery({
+    baseUrl: `${process.env.NEXT_PUBLIC_APP_URL!}/api`,
+    credentials: "include",
+});
 
 export const apiSlice = createApi({
     reducerPath: "api",
-    baseQuery: fetchBaseQuery({
-        baseUrl: `${process.env.NEXT_PUBLIC_APP_URL!}/api`,
-        credentials: "include",
-    }),
+    baseQuery: async (args, api, options) => {
+        const result = await baseQuery(args, api, options);
+        if (result.error?.status === 403 && isStaffAccessError(result.error.data)) {
+            authClient.$store.notify("$sessionSignal");
+        }
+        return result;
+    },
     tagTypes: [
         "Staff",
         "User",
