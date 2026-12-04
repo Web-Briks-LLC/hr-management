@@ -17,6 +17,7 @@ export interface ICalendarDay {
     shiftEnd?: string | null;    // "18:00"
     checkInAt?: string | null;   // ISO string
     checkOutAt?: string | null;  // ISO string
+    lateMinutes?: number | null;
 }
 
 export interface IPayrollItem {
@@ -35,6 +36,8 @@ export interface IPayrollItem {
     payableSalary: number;
     paidAmount: number;
     perDaySalary: number;
+    deductionDays: number;
+    deductionAmount: number;
     expenseId?: string | null;
     paidDate?: string | null;
 
@@ -43,6 +46,8 @@ export interface IPayrollItem {
     present: number;
     absent: number;
     late: number;
+    lateMinutes: number;
+    lateDaysWithoutMinutes: number;
     onLeave: number;
     holiday: number;
     halfDay: number;

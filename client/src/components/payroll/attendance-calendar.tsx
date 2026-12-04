@@ -217,12 +217,15 @@ export default function AttendanceCalendar({
               const config = STATUS_CONFIG[day.status] || STATUS_CONFIG.future!;
               const editable = isEditable(day);
               const isLoading = loadingDates.has(day.date);
+              const lateLabel = day.lateMinutes === null ? "Late minutes not recorded"
+                : day.lateMinutes !== undefined ? `${day.lateMinutes} min late` : "";
+              const dayLabel = [`${day.date}: ${config.label}`, lateLabel].filter(Boolean).join(" · ");
 
               if (!editable) {
                 return (
                   <div
                     key={day.date}
-                    title={`${day.date}: ${config.label}`}
+                    title={dayLabel}
                     className={cn(
                       "h-10 flex items-center justify-center rounded-md text-xs font-semibold cursor-default",
                       config.bg,
@@ -245,7 +248,7 @@ export default function AttendanceCalendar({
                         config.bg,
                         config.text,
                       )}
-                      title={`${day.date}: ${config.label}`}
+                      title={dayLabel}
                       disabled={isLoading}
                     >
                       {isLoading ? (
@@ -258,6 +261,7 @@ export default function AttendanceCalendar({
                   <DropdownMenuContent align="center" className="w-56">
                     {/* Shift & Check-in info header */}
                     <DropdownMenuLabel className="space-y-1 pb-2">
+                      {lateLabel && <p className="text-sm">{lateLabel}</p>}
                       <div className="flex items-center gap-2 text-xs">
                         <Clock className="h-3 w-3 text-muted-foreground" />
                         <span className="text-muted-foreground">Shift:</span>

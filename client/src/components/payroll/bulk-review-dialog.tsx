@@ -12,8 +12,18 @@ import { Loader2, AlertTriangle } from 'lucide-react';
 interface BulkReviewDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
-    selectedCount: number;
-    totalAmount: number;
+    payments: {
+        staffId: string;
+        staffName: string;
+        deductionDays: number;
+        deductionAmount: number;
+        payableAmount: number | null;
+        bonus: number;
+        manualDeduction: number;
+        bonusDays?: string;
+        manualDeductionDays?: string;
+    }[];
+    totalAmount: number | null;
     month: string;
     onConfirm: () => Promise<void>;
     isProcessing: boolean;
@@ -22,7 +32,7 @@ interface BulkReviewDialogProps {
 export default function BulkReviewDialog({
     open,
     onOpenChange,
-    selectedCount,
+    payments,
     totalAmount,
     month,
     onConfirm,
@@ -39,7 +49,7 @@ export default function BulkReviewDialog({
                     <DialogDescription className="pt-2">
                         You are about to process salary payments for{' '}
                         <span className="font-semibold text-foreground">
-                            {selectedCount} staff members
+                            {payments.length} staff members
                         </span>
                         .
                     </DialogDescription>
@@ -51,10 +61,47 @@ export default function BulkReviewDialog({
                             Total Payable Amount
                         </span>
                         <span className="text-2xl font-bold text-primary">
-                            ৳ {totalAmount.toLocaleString()}
+                            {totalAmount === null ? "—" : `৳ ${totalAmount.toLocaleString()}`}
                         </span>
                     </div>
 
+                    <div className="max-h-[40vh] overflow-auto rounded-md border">
+                        <table className="w-full text-sm">
+                            <thead className="sticky top-0 bg-muted">
+                                <tr>
+                                    <th scope="col" className="px-3 py-2 text-left">Staff</th>
+                                    <th scope="col" className="px-3 py-2 text-right">Automatic deduction</th>
+                                    <th scope="col" className="px-3 py-2 text-right">Payable</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {payments.map((row) => (
+                                    <tr key={row.staffId} className="border-t">
+                                        <th scope="row" className="px-3 py-2 text-left font-medium">
+                                            {row.staffName}
+                                            {row.bonus > 0 && (
+                                                <div className="font-normal text-muted-foreground">
+                                                    Bonus{row.bonusDays ? ` (${row.bonusDays} days)` : ""} +৳ {row.bonus.toLocaleString()}
+                                                </div>
+                                            )}
+                                            {row.manualDeduction > 0 && (
+                                                <div className="font-normal text-muted-foreground">
+                                                    Manual deduction{row.manualDeductionDays ? ` (${row.manualDeductionDays} days)` : ""} −৳ {row.manualDeduction.toLocaleString()}
+                                                </div>
+                                            )}
+                                        </th>
+                                        <td className="px-3 py-2 text-right tabular-nums">
+                                            {row.deductionDays} {row.deductionDays === 1 ? "day" : "days"}<br />
+                                            ৳ {row.deductionAmount.toLocaleString()}
+                                        </td>
+                                        <td className="px-3 py-2 text-right tabular-nums">
+                                            {row.payableAmount === null ? "Review adjustment" : `৳ ${row.payableAmount.toLocaleString()}`}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
                     <p className="text-sm text-muted-foreground">
                         Please review all amounts before confirming. This action
                         will record payments for the month of{' '}
@@ -78,7 +125,7 @@ export default function BulkReviewDialog({
                     </Button>
                     <Button
                         onClick={onConfirm}
-                        disabled={isProcessing}
+                        disabled={isProcessing || payments.length === 0 || totalAmount === null}
                         className="bg-green-600 hover:bg-green-700 min-w-[140px]"
                     >
                         {isProcessing ? (

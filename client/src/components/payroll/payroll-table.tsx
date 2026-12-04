@@ -37,6 +37,7 @@ import {
 import { useSession } from "@/lib/auth-client";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { calculateAdjustedSalary, formatPayrollLateTime, type SalaryAdjustment } from "@/lib/payroll-adjustments";
 import { IPayrollItem } from "@/types/payroll.type";
 
 interface PayrollTableProps {
@@ -46,13 +47,6 @@ interface PayrollTableProps {
   isLocked?: boolean;
   branchId?: string;
 }
-
-type Adjustment = {
-  baseAmount?: number;
-  bonus: number;
-  deduction: number;
-  note: string;
-};
 
 export default function PayrollTable({
   data,
@@ -78,7 +72,7 @@ export default function PayrollTable({
   }, [calendarStaff, data]);
 
   // Local state to store adjustments before payment
-  const [adjustments, setAdjustments] = useState<Record<string, Adjustment>>(
+  const [adjustments, setAdjustments] = useState<Record<string, SalaryAdjustment>>(
     {},
   );
 
@@ -93,7 +87,6 @@ export default function PayrollTable({
     open: boolean;
     staffId: string;
     staffName: string;
-    baseAmount: number;
     mode: "pay" | "edit";
   } | null>(null);
 
@@ -137,7 +130,7 @@ export default function PayrollTable({
     }
   };
 
-  const handleSaveAdjustment = (id: string, adj: Adjustment) => {
+  const handleSaveAdjustment = (id: string, adj: SalaryAdjustment) => {
     setAdjustments((prev) => ({
       ...prev,
       [id]: adj,
@@ -161,35 +154,31 @@ export default function PayrollTable({
     }
   };
 
-  const getFinalAmount = useMemo(
-    () => (staff: IPayrollItem) => {
-      const adj = adjustments[staff._id] || { bonus: 0, deduction: 0 };
-      const base =
-        adj.baseAmount !== undefined
-          ? adj.baseAmount
-          : staff.payableSalary || 0;
-      return base + adj.bonus - adj.deduction;
-    },
-    [adjustments],
+  const paymentFor = (staff: IPayrollItem) => {
+    const adjustment = adjustments[staff._id];
+    return calculateAdjustedSalary(
+      staff.salary, adjustment?.baseAmount ?? staff.payableSalary, adjustment,
+    );
+  };
+
+  const selectedStaff = data.filter((row) =>
+    selectedStaffIds.includes(row._id) && row.status !== "paid",
+  );
+  const selectedPayments = selectedStaff.map((staff) => {
+    const adjustment = adjustments[staff._id];
+    const payment = paymentFor(staff);
+    return { staff, adjustment, payment };
+  });
+  const hasInvalidPayment = selectedPayments.some(({ payment }) => !payment);
+  const totalPayableWithAdjustments = hasInvalidPayment ? null : selectedPayments.reduce(
+    (sum, { payment }) => sum + (payment?.amount ?? 0), 0,
   );
 
-  // Bulk Pay
   const handleBulkConfirm = async () => {
-    const payments = selectedStaffIds.map((id) => {
-      const staff = data.find((d) => d._id === id);
-      const adj = adjustments[id] || { bonus: 0, deduction: 0, note: "" };
-      const amount = getFinalAmount(staff!);
-      return {
-        staffId: id,
-        amount,
-        bonus: adj.bonus,
-        deduction: adj.deduction,
-        note: adj.note,
-      };
-    });
-
-    // Determine branchId from first staff for cache key
-    const firstStaff = data.find((d) => d._id === selectedStaffIds[0]);
+    if (hasInvalidPayment || !selectedPayments.length) return;
+    const payments = selectedPayments.flatMap(({ staff, adjustment, payment }) =>
+      payment ? [{ staffId: staff._id, ...payment, note: adjustment?.note ?? "" }] : [],
+    );
 
     try {
       await bulkPay({
@@ -198,7 +187,7 @@ export default function PayrollTable({
         payments,
         paymentType: "salary",
         createdBy: session?.user?.id || "",
-        branchId: firstStaff?.branchId,
+        branchId: selectedStaff[0]?.branchId,
       }).unwrap();
 
       toast.success("Bulk Payment Successful", {
@@ -214,11 +203,7 @@ export default function PayrollTable({
     }
   };
 
-  const totalPayableWithAdjustments = useMemo(() => {
-    return data
-      .filter((d) => selectedStaffIds.includes(d._id))
-      .reduce((sum, d) => sum + getFinalAmount(d), 0);
-  }, [data, selectedStaffIds, getFinalAmount]);
+  const editedStaff = data.find((row) => row._id === editParams?.staffId);
 
   return (
     <div className="space-y-4">
@@ -234,14 +219,14 @@ export default function PayrollTable({
       </div>
 
       {/* Bulk Action Bar Simplified */}
-      {selectedStaffIds.length > 0 && isSelectMode && !isLocked && (
+      {selectedStaff.length > 0 && isSelectMode && !isLocked && (
         <div className="bg-muted border rounded-lg p-3 flex items-center justify-between animate-in fade-in duration-300">
           <div className="text-sm font-semibold">
-            {selectedStaffIds.length} staff selected
+            {selectedStaff.length} staff selected
             <span className="mx-2 opacity-30">|</span>
             Payable:{" "}
             <span className="text-primary">
-              ৳ {totalPayableWithAdjustments.toLocaleString()}
+              {totalPayableWithAdjustments === null ? "—" : `৳ ${totalPayableWithAdjustments.toLocaleString()}`}
             </span>
           </div>
           <Button
@@ -278,8 +263,14 @@ export default function PayrollTable({
               <TableHead className="text-center py-3 font-semibold">
                 Absent
               </TableHead>
+              <TableHead className="text-center py-3 font-semibold">
+                Late
+              </TableHead>
               <TableHead className="text-right py-3 font-semibold">
                 Per Day
+              </TableHead>
+              <TableHead className="text-right py-3 font-semibold">
+                Deducted
               </TableHead>
               <TableHead className="text-right py-3 font-semibold">
                 Payable
@@ -293,7 +284,7 @@ export default function PayrollTable({
             {filteredData.length === 0 ? (
               <TableRow>
                 <TableCell
-                  colSpan={isSelectMode ? 8 : 7}
+                  colSpan={isSelectMode ? 10 : 9}
                   className="h-24 text-center"
                 >
                   {searchQuery
@@ -305,15 +296,10 @@ export default function PayrollTable({
               filteredData.map((row) => {
                 const isPaid = row.status === "paid";
                 const adj = adjustments[row._id];
-                const hasAdjustment =
-                  adj &&
-                  (adj.bonus > 0 ||
-                    adj.deduction > 0 ||
-                    (adj.baseAmount !== undefined &&
-                      adj.baseAmount !== row.payableSalary));
-                const finalAmount = isPaid
-                  ? row.paidAmount
-                  : getFinalAmount(row);
+                const payment = paymentFor(row);
+                const hasAdjustment = payment &&
+                  (payment.bonus > 0 || payment.deduction > 0 || adj?.baseAmount !== undefined && adj.baseAmount !== row.payableSalary);
+                const finalAmount = isPaid ? row.paidAmount : payment?.amount;
                 const isProcessing = processingId === row._id;
 
                 return (
@@ -352,8 +338,21 @@ export default function PayrollTable({
                     <TableCell className="text-center text-red-600 font-medium">
                       {row.absent}
                     </TableCell>
+                    <TableCell className="text-center tabular-nums">
+                      <div>{row.late} {row.late === 1 ? "day" : "days"}</div>
+                      <div className="text-sm text-muted-foreground">{formatPayrollLateTime(row.lateMinutes)}</div>
+                      {row.lateDaysWithoutMinutes > 0 && (
+                        <div className="text-sm text-muted-foreground">
+                          Minutes missing for {row.lateDaysWithoutMinutes}
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right font-mono text-xs">
                       {row.perDaySalary}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <div>{row.deductionDays} {row.deductionDays === 1 ? "day" : "days"}</div>
+                      <div className="text-sm text-muted-foreground">৳ {row.deductionAmount.toLocaleString()}</div>
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex flex-col items-end">
@@ -363,12 +362,12 @@ export default function PayrollTable({
                             hasAdjustment ? "text-blue-600" : "",
                           )}
                         >
-                          {finalAmount}
+                          {finalAmount ?? "—"}
                         </span>
-                        {hasAdjustment && !isPaid && (
+                        {hasAdjustment && payment && !isPaid && (
                           <span className="text-[10px] text-blue-500 font-mono">
-                            {adj.bonus > 0 && `+${adj.bonus}`}
-                            {adj.deduction > 0 && ` -${adj.deduction}`}
+                            {payment.bonus > 0 && `+${payment.bonus}`}
+                            {payment.deduction > 0 && ` -${payment.deduction}`}
                           </span>
                         )}
                         <span className="text-[10px] text-muted-foreground">
@@ -412,7 +411,6 @@ export default function PayrollTable({
                                       open: true,
                                       staffId: row._id,
                                       staffName: row.name,
-                                      baseAmount: adjustments[row._id]?.baseAmount ?? row.payableSalary,
                                       mode: "pay",
                                     });
                                   }}
@@ -490,7 +488,6 @@ export default function PayrollTable({
                                       open: true,
                                       staffId: row._id,
                                       staffName: row.name,
-                                      baseAmount: adjustments[row._id]?.baseAmount ?? row.payableSalary,
                                       mode: "pay",
                                     });
                                   }}
@@ -521,18 +518,17 @@ export default function PayrollTable({
         branchId={branchId}
       />
 
-      {editParams && (
+      {editParams && editedStaff && (
         <EditSalaryDialog
           open={editParams.open}
           onOpenChange={(open) => !open && setEditParams(null)}
           staffId={editParams.staffId}
           staffName={editParams.staffName}
           month={month}
-          baseAmount={editParams.baseAmount}
+          baseAmount={adjustments[editedStaff._id]?.baseAmount ?? editedStaff.payableSalary}
+          salaryDetails={editedStaff}
           mode={editParams.mode}
-          initialBonus={adjustments[editParams.staffId]?.bonus}
-          initialDeduction={adjustments[editParams.staffId]?.deduction}
-          initialNote={adjustments[editParams.staffId]?.note}
+          initialAdjustment={adjustments[editParams.staffId]}
           onSave={
             editParams.mode === "pay"
               ? (data) => handleSaveAdjustment(editParams.staffId, data)
@@ -544,7 +540,17 @@ export default function PayrollTable({
       <BulkReviewDialog
         open={bulkReviewOpen}
         onOpenChange={setBulkReviewOpen}
-        selectedCount={selectedStaffIds.length}
+        payments={bulkReviewOpen ? selectedPayments.map(({ staff, payment, adjustment }) => ({
+          staffName: staff.name || staff.staffId,
+          staffId: staff._id,
+          deductionDays: staff.deductionDays,
+          deductionAmount: staff.deductionAmount,
+          payableAmount: payment?.amount ?? null,
+          bonus: payment?.bonus ?? 0,
+          manualDeduction: payment?.deduction ?? 0,
+          bonusDays: adjustment?.bonus.unit === "days" ? adjustment.bonus.value : undefined,
+          manualDeductionDays: adjustment?.deduction.unit === "days" ? adjustment.deduction.value : undefined,
+        })) : []}
         totalAmount={totalPayableWithAdjustments}
         month={month}
         onConfirm={handleBulkConfirm}

@@ -141,7 +141,7 @@ export default function PayrollPage() {
     const { data: branchesData } = useGetAllBranchesQuery({});
     const branches: IBranch[] = branchesData?.branches || [];
 
-    const { data, isLoading, isFetching } = useGetPayrollPreviewQuery({
+    const { currentData: data, isLoading, isFetching } = useGetPayrollPreviewQuery({
         month: formattedMonth,
         branchId,
     });
@@ -689,10 +689,11 @@ export default function PayrollPage() {
                         </div>
 
                         <TabsContent value="salary" className="mt-0 space-y-4">
-                            {isLoading ? (
+                            {isLoading || (isFetching && !data) ? (
                                 <TableSkeleton />
                             ) : (
                                 <PayrollTable
+                                    key={`${formattedMonth}:${branchId}`}
                                     data={payrollData}
                                     month={formattedMonth}
                                     isSelectMode={isSelectMode}

@@ -1,4 +1,3 @@
-import { eachDayOfInterval } from 'date-fns';
 import analyticsService from './analytics.service.js';
 import StaffModel from '../models/staff.model.js';
 import AttendanceDayModel from '../models/attendance-day.model.js';
@@ -25,6 +24,29 @@ import { isEmployedOn, eligibleOvertimeMinutes } from '../utils/employment.util.
 /** Parse "YYYY-MM" into UTC start/end of month */
 function parseMonthRange(month: string) {
     return getBDMonthRange(month);
+}
+
+function payrollDaysInMonth(startDate: Date, endDate: Date): Date[] {
+    const days: Date[] = [];
+    for (let date = startDate.getTime(); date <= endDate.getTime(); date += 86400000) {
+        days.push(new Date(date));
+    }
+    return days;
+}
+
+function calculateSalaryAfterAttendance(salary: number, absentDays: number, unemployedDays: number) {
+    const perDaySalary = salary / 30;
+    const deductionDays = Math.min(30, absentDays + unemployedDays);
+    const payableSalary = Math.max(0, salary - deductionDays * perDaySalary);
+    return { perDaySalary, deductionDays, payableSalary };
+}
+
+function getRecordedLateMinutes(record: { status: string; lateMinutes?: number; isManual?: boolean }) {
+    if (record.status === 'present' && record.isManual) return undefined;
+    if (!['present', 'late', 'half_day', 'early_exit'].includes(record.status)) return undefined;
+    const minutes = record.lateMinutes ?? 0;
+    if (minutes > 0) return minutes;
+    return record.status === 'late' ? null : undefined;
 }
 
 /** Get human-readable month name from YYYY-MM */
@@ -104,7 +126,7 @@ const getPayrollPreview = async ({
     ]);
 
     // Use the same eligible staff for calculations, response rows and alerts.
-    const monthDays = eachDayOfInterval({ start: startDate, end: endDate });
+    const monthDays = payrollDaysInMonth(startDate, endDate);
     const staffs = candidates.filter(staff => monthDays.some(day => isEmployedOn(staff, day)));
 
     // 2. Batch fetch all related data
@@ -181,7 +203,7 @@ const getPayrollPreview = async ({
 
     // Precompute days and BD date strings to avoid Intl.DateTimeFormat in loops
     const todayBDStr = getBDDateString(getBDNow());
-    const daysInMonthData = eachDayOfInterval({ start: startDate, end: endDate }).map(day => {
+    const daysInMonthData = monthDays.map(day => {
         return {
             day,
             dayStr: getBDDateString(day),
@@ -241,7 +263,6 @@ const getPayrollPreview = async ({
         let literalAbsentDays = 0;
         let leaveDays = 0;
         let holidays = 0;
-        let lateDays = 0;
         let halfDayDays = 0;
 
         staffAttendance.forEach(a => {
@@ -252,7 +273,6 @@ const getPayrollPreview = async ({
             if (a.status === 'absent') literalAbsentDays++;
             if (a.status === 'on_leave') leaveDays++;
             if (a.status === 'holiday') holidays++;
-            if (a.status === 'late') lateDays++;
             if (a.status === 'half_day') halfDayDays++;
         });
 
@@ -314,6 +334,7 @@ const getPayrollPreview = async ({
                 return {
                     date: dayStr,
                     status: record.status,
+                    lateMinutes: getRecordedLateMinutes(record),
                     shiftStart,
                     shiftEnd,
                     checkInAt: record.checkInAt || null,
@@ -356,13 +377,16 @@ const getPayrollPreview = async ({
 
         const absentDays = literalAbsentDays + missingPunches;
 
+        const lateDays = calendar.filter(day => day.lateMinutes !== undefined);
+        const recordedLateMinutes = lateDays.reduce((sum, day) => sum + (day.lateMinutes ?? 0), 0);
+        const lateDaysWithoutMinutes = lateDays.filter(day => day.lateMinutes === null).length;
+
         // C. Salary calculation (fixed /30 policy)
         const staffSalary = staff.salary || 0;
-        const perDaySalary = staffSalary / 30;
-
-        const totalDeductionUnits = Math.min(30, absentDays + unemployedDays);
-        const deduction = totalDeductionUnits * perDaySalary;
-        const payableSalary = Math.max(0, staffSalary - deduction);
+        const { perDaySalary, deductionDays, payableSalary } = calculateSalaryAfterAttendance(
+            staffSalary, absentDays, unemployedDays,
+        );
+        const roundedPayable = Math.round(payableSalary);
 
         // D. Overtime from approved records only
         const staffApprovedOvertime = approvedOvertime.filter(
@@ -432,13 +456,17 @@ const getPayrollPreview = async ({
             workDays: workDaysCount,
             present: presentDays,
             absent: absentDays,
-            late: lateDays,
+            late: lateDays.length,
+            lateMinutes: recordedLateMinutes,
+            lateDaysWithoutMinutes,
             onLeave: leaveDays,
             holiday: holidays,
             halfDay: halfDayDays,
             unemployedDays,
             perDaySalary: Math.round(perDaySalary),
-            payableSalary: Math.round(payableSalary),
+            deductionDays,
+            deductionAmount: Math.round(staffSalary) - roundedPayable,
+            payableSalary: roundedPayable,
             status: salaryExpense ? 'paid' : 'pending',
             expenseId: salaryExpense?._id,
             paidAmount: salaryExpense?.amount,
@@ -526,7 +554,7 @@ const processPayroll = async ({
     try {
         const staff = await StaffModel.findById(staffId).session(session);
         if (!staff) throw new Error('Staff not found');
-        if (!eachDayOfInterval({ start: startDate, end: endDate }).some(day => isEmployedOn(staff, day))) {
+        if (!payrollDaysInMonth(startDate, endDate).some(day => isEmployedOn(staff, day))) {
             throw new Error('Staff has no active employment days in this payroll month');
         }
 
@@ -549,10 +577,7 @@ const processPayroll = async ({
                 (a) => a.status === 'absent' && isEmployedOn(staff, a.date),
             ).length;
 
-            const daysInMonth = eachDayOfInterval({
-                start: startDate,
-                end: endDate,
-            });
+            const daysInMonth = payrollDaysInMonth(startDate, endDate);
 
             // Fetch Shift Off-Dates for the relevant shift(s)
             const staffShiftIds = allAssignments.map((sa) =>
@@ -571,11 +596,7 @@ const processPayroll = async ({
             );
 
             const staffSalary = staff.salary || 0;
-            const perDaySalary = staffSalary / 30;
 
-
-            let expectedWorkDates: Date[] = [];
-            let workDaysCount = 0;
             let unemployedDays = 0;
             let missingPunches = 0;
 
@@ -609,9 +630,6 @@ const processPayroll = async ({
 
                 // 4. Work day
                 if (shift.workDays.includes(getBDWeekDay(day))) {
-                    workDaysCount++;
-                    expectedWorkDates.push(day);
-
                     // 5. Check for missing punch
                     if (dayStr < todayBDStr) {
                         const hasRecord = allAttendance.some((a: any) => {
@@ -625,19 +643,10 @@ const processPayroll = async ({
                 }
             });
 
-            if (allAssignments.length === 0) {
-                workDaysCount = 22;
-            }
-
             const absentDays = literalAbsentDays + missingPunches;
-            // Half-day and late count as present with full payment
-            // LOGIC REFINEMENT: totalDeductionUnits capped at 30 to prevent >100% deduction in 31-day months.
-            const totalDeductionUnits = Math.min(
-                30,
-                absentDays + unemployedDays,
+            const { payableSalary: serverPayable } = calculateSalaryAfterAttendance(
+                staffSalary, absentDays, unemployedDays,
             );
-            const serverDeduction = totalDeductionUnits * perDaySalary;
-            const serverPayable = Math.max(0, staffSalary - serverDeduction);
             const expectedAmount = Math.round(
                 serverPayable + bonus - deduction,
             );
@@ -881,7 +890,7 @@ const bulkProcessPayment = async ({
         );
     }
 
-    const { year, monthNum } = parseMonthRange(month);
+    const { year, monthNum, startDate, endDate } = parseMonthRange(month);
     const session = await mongoose.startSession();
     session.startTransaction();
 
@@ -908,7 +917,7 @@ const bulkProcessPayment = async ({
             _id: { $in: staffIds },
         }).session(session);
 
-        const payrollDays = eachDayOfInterval({ start: parseMonthRange(month).startDate, end: parseMonthRange(month).endDate });
+        const payrollDays = payrollDaysInMonth(startDate, endDate);
         for (const payment of payments) {
             const staff = staffs.find(s => s._id.toString() === payment.staffId);
             if (!staff || !payrollDays.some(day => isEmployedOn(staff, day))) {
@@ -1204,7 +1213,7 @@ const getAbsentDates = async (staffId: string, month: string) => {
         sod.dates.map((d: Date) => getBDDateString(d)),
     );
 
-    const daysInMonth = eachDayOfInterval({ start: startDate, end: endDate });
+    const daysInMonth = payrollDaysInMonth(startDate, endDate);
     const expectedWorkDates: Date[] = [];
 
     daysInMonth.forEach((day: Date) => {
