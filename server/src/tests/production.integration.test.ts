@@ -15,6 +15,7 @@ import { resolveDroppedImages } from '../controllers/production.controller.js';
 import Image from '../models/order-image.model.js';
 import Session from '../models/production-session.model.js';
 import Event from '../models/production-event.model.js';
+import { ensureDefaultPermissionAssignments } from '../services/permission.service.js';
 import Client from '../models/client.model.js';
 import Log from '../models/shift-production.model.js';
 import { flagImageRevisionSchema } from '../validators/production.validator.js';
@@ -35,6 +36,7 @@ test('production lifecycle and competing requests on a real replica set', async 
     try {
         await Image.createIndexes();
         await Event.createIndexes();
+        await ensureDefaultPermissionAssignments();
         const userA = new Types.ObjectId(),
             userB = new Types.ObjectId(),
             admin = new Types.ObjectId();

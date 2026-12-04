@@ -20,6 +20,7 @@ const schema = new Schema(
         imageNames: [String],
         note: String,
         completedSteps: [String],
+        qcApproved: Boolean,
         previousImages: { type: [Schema.Types.Mixed], default: undefined },
     },
     { timestamps: { createdAt: true, updatedAt: false } },

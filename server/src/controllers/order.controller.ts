@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { ProductionCloseConflict } from '../services/production-order-status.js';
 import orderService from '../services/order.service.js';
 import emailService from '../services/email.service.js';
 import { isTelemarketer } from '../utils/telemarketer.util.js';
@@ -378,6 +379,7 @@ async function updateOrder(req: Request, res: Response) {
             data: order,
         });
     } catch (error) {
+        if (error instanceof ProductionCloseConflict) return res.status(409).json({ message: error.message });
         console.error('Error updating order:', error);
         if (error instanceof Error && error.message.startsWith('Registered images,')) {
             return res.status(409).json({ message: error.message });
@@ -538,6 +540,7 @@ async function updateOrderStatus(req: Request, res: Response) {
             data: order,
         });
     } catch (error) {
+        if (error instanceof ProductionCloseConflict) return res.status(409).json({ message: error.message });
         console.error('Error updating order status:', error);
         return res.status(500).json({ message: 'Internal server error' });
     }

@@ -9,6 +9,7 @@ import Client from '../models/client.model.js';
 import Staff from '../models/staff.model.js';
 import Image from '../models/order-image.model.js';
 import Event from '../models/production-event.model.js';
+import { ensureDefaultPermissionAssignments } from '../services/permission.service.js';
 
 // Run with a dedicated DB_NAME/MONGO_URI. Never write test accounts to the normal local database.
 test('live HTTP flow with three independent accounts', async () => {
@@ -18,6 +19,7 @@ test('live HTTP flow with three independent accounts', async () => {
     await mongoose.connect(process.env.MONGO_URI!, { autoIndex: false });
     await Image.createIndexes();
     await Event.createIndexes();
+    await ensureDefaultPermissionAssignments();
     const listener = app.listen(0);
     const address = listener.address();
     assert.ok(address && typeof address !== 'string');
@@ -90,6 +92,17 @@ test('live HTTP flow with three independent accounts', async () => {
         const winner = claims[0]!.status === 201 ? editorA : editorB;
         const loser = claims[0]!.status === 201 ? editorB : editorA;
         const firstSession = claims.find((item) => item.status === 201)!.body.data.session._id;
+        const closeWithOpenBatch = await post(`/api/orders/${orderId}/status`, {
+            status: 'ready_to_deliver',
+        }, admin.cookie, 'PATCH');
+        assert.equal(closeWithOpenBatch.status, 409);
+        const live = await fetch(`${base}/api/production/sessions/live?shiftId=all`, {
+            headers: { cookie: admin.cookie },
+        });
+        assert.equal(live.status, 200);
+        const liveData = await live.json() as { data: { sessions: { _id: string; reviewReason?: string }[] } };
+        assert.equal(liveData.data.sessions.find((row) => row._id === firstSession)?.reviewReason,
+            'No confirmed shift or active overtime');
         const partial = await post('/api/production/session/finish', { sessionId: firstSession, completedSteps: ['Path'] }, winner.cookie);
         assert.equal(partial.status, 200, JSON.stringify(partial.body));
         assert.equal((await Image.findOne({ orderId, imageName: 'SPD1308.jpg' }).lean())?.status, 'partially_completed');

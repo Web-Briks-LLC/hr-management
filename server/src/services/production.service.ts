@@ -7,7 +7,6 @@ import ShiftProductionModel from '../models/shift-production.model.js';
 import OrderModel from '../models/order.model.js';
 import ShiftModel from '../models/shift.model.js';
 import { normalizeLabel, canonicalLabel } from '../utils/label-match.util.js';
-import ShiftAssignmentModel from '../models/shift-assignment.model.js';
 import { getBDStartOfDay, getBDEndOfDay } from '../utils/date.util.js';
 import StaffModel from '../models/staff.model.js';
 import { assertEmployedOn, employmentExpr, employmentEnd } from '../utils/employment.util.js';
@@ -26,6 +25,9 @@ import type {
 import { Role } from '../constants/role.js';
 import { hasPermission } from './permission.service.js';
 import { getUserIdsWithPermission } from './permission.service.js';
+import { assignedShift, holdExpiredProductionSession, lastRunStart, processProductionShiftTimers, productionCutoff, productionOvertimeWindows, productionShiftAt, shiftOccurrence } from './production-shift.service.js';
+import { orderCompletedByPayment, orderIsClosedForProduction, paymentCompletedOrderFilter } from './production-order-status.js';
+import { productionShiftReport } from './production-shift-report.js';
 import notificationService from './notification.service.js';
 
 /**
@@ -1145,31 +1147,25 @@ const getProductionStats = async (filters: {
  */
 const getSanitizedActiveOrders = async (search?: string, includeCompleted?: boolean, status?: string) => {
     const activeStatuses = ['pending', 'in_progress', 'quality_check', 'revision'];
+    const allowed = includeCompleted ? [...activeStatuses, 'completed'] : activeStatuses;
+    const filteredStatus = status && status !== 'all' ? status : undefined;
+    if (filteredStatus && !allowed.includes(filteredStatus)) throw new Error('Invalid production status');
     const query: any = {
-        // Completed orders are excluded by default (e.g. the editor's "pick an order
-        // to work on" list), but views like the QC/Image Tracking grid need them to
-        // stay visible after the last image is approved instead of vanishing.
-        status: { $in: includeCompleted ? [...activeStatuses, 'completed'] : activeStatuses },
+        $and: [{ $or: [{ status: { $in: filteredStatus ? [filteredStatus] : allowed } }, paymentCompletedOrderFilter] }],
     };
-
-    if (status && status !== 'all') {
-        const allowed = includeCompleted ? [...activeStatuses, 'completed'] : activeStatuses;
-        if (!allowed.includes(status)) throw new Error('Invalid production status');
-        query.status = status;
-    }
     if (search?.trim()) {
         const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const clients = await ClientModel.find({ clientId: { $regex: escaped, $options: 'i' } }).select('_id').lean();
-        query.$or = [
+        query.$and.push({ $or: [
             { orderName: { $regex: escaped, $options: 'i' } },
             { clientId: { $in: clients.map(c => c._id) } },
             ...(Types.ObjectId.isValid(search.trim()) ? [{ _id: new Types.ObjectId(search.trim()) }] : []),
-        ];
+        ] });
     }
 
     const orders = await OrderModel.find(query)
         .select(
-            'orderName clientId deadline originalDeadline imageQuantity services requiredSteps returnFileFormat instruction priority notes status createdAt'
+            'orderName clientId deadline originalDeadline imageQuantity services requiredSteps returnFileFormat instruction priority notes status createdAt timeline.note'
         )
         .populate('clientId', 'clientId name')
         .populate('services', 'name description')
@@ -1182,7 +1178,7 @@ const getSanitizedActiveOrders = async (search?: string, includeCompleted?: bool
     const orderIds = orders.map((o) => o._id);
     const statsMap = await logicalImageStats(orderIds);
 
-    return orders.map((order) => {
+    return orders.flatMap((order) => {
         const stats = statsMap.get(order._id.toString()) || {
             totalRegistered: 0,
             completedCount: 0,
@@ -1192,7 +1188,12 @@ const getSanitizedActiveOrders = async (search?: string, includeCompleted?: bool
             revisionCount: 0,
         };
 
-        return {
+        const productionStatus = orderCompletedByPayment(order) && stats.completedCount < order.imageQuantity
+            ? stats.revisionCount ? 'revision'
+                : stats.pendingQcCount + stats.completedCount >= order.imageQuantity ? 'quality_check' : 'in_progress'
+            : order.status;
+        if ((!includeCompleted && productionStatus === 'completed') || (status && status !== 'all' && productionStatus !== status)) return [];
+        return [{
             _id: order._id,
             orderName: order.orderName,
             clientId: order.clientId,
@@ -1205,7 +1206,7 @@ const getSanitizedActiveOrders = async (search?: string, includeCompleted?: bool
             instruction: order.instruction,
             priority: order.priority,
             notes: order.notes,
-            status: order.status,
+            status: productionStatus,
             createdAt: order.createdAt,
             imageStats: {
                 totalExpected: order.imageQuantity,
@@ -1225,7 +1226,7 @@ const getSanitizedActiveOrders = async (search?: string, includeCompleted?: bool
                             stats.revisionCount)
                 ),
             },
-        };
+        }];
     });
 };
 
@@ -1337,7 +1338,7 @@ const startWorkSession = async (
         throw new Error('This order could not be found. It may have been removed or closed. Refresh the page and try again.');
     }
 
-    if (!['pending', 'in_progress', 'quality_check', 'revision'].includes(order.status)) {
+    if (orderIsClosedForProduction(order.status) && !orderCompletedByPayment(order)) {
         throw new Error('This order is closed, so no more images can be taken. Ask your Team Leader to reopen it if more work is needed.');
     }
 
@@ -1345,14 +1346,16 @@ const startWorkSession = async (
     const existingActiveSession = await ProductionWorkSessionModel.findOne({
         staffId: staff._id,
         status: 'active',
-    }).populate('orderId', 'orderName deadline').lean();
+    }).lean();
 
     if (existingActiveSession) {
-        throw new Error(
-            `You are already working on order "${
-                (existingActiveSession.orderId as any)?.orderName || 'Order'
-            }". Submit it, hold it, or release it before taking new images.`
-        );
+        if (!await holdExpiredProductionSession(existingActiveSession, new Date())) {
+            const activeOrder = await OrderModel.findById(existingActiveSession.orderId).select('orderName').lean();
+            throw new Error(
+                `You are already working on order "${activeOrder?.orderName || 'Order'}". Submit it, hold it, or release it before taking new images.`,
+            );
+        }
+        notifyProductionUpdate('production:session_paused', { sessionId: existingActiveSession._id });
     }
 
     const cleanImageNames = payload.imageNames;
@@ -1464,24 +1467,21 @@ const startWorkSession = async (
         );
     }
 
-    // Determine shift ID (from payload, or first active shift in staff's branch)
-    let shiftId: Types.ObjectId | undefined = payload.shiftId ? new Types.ObjectId(payload.shiftId) : undefined;
-    if (!shiftId && staff.branchId) {
-        const anyShift = await ShiftModel.findOne({ branchId: staff.branchId as Types.ObjectId }).lean();
-        if (anyShift) {
-            shiftId = anyShift._id as Types.ObjectId;
-        }
+    const now = new Date();
+    const shift = await assignedShift(staff._id, now);
+    if (payload.shiftId && payload.shiftId !== String(shift?._id)) {
+        throw new Error('Choose the shift assigned to this editor.');
     }
 
     // Create active ProductionWorkSession
     const session = (await (ProductionWorkSessionModel as any).create({
         staffId: staff._id,
         orderId: order._id,
-        shiftId: shiftId || null,
+        shiftId: shift?._id || null,
         branchId: (staff.branchId as Types.ObjectId) || null,
         imageNames: cleanImageNames,
         imageCount: cleanImageNames.length,
-        startTime: new Date(),
+        startTime: now,
         status: 'active',
         completedSteps: [],
     })) as any;
@@ -1571,6 +1571,8 @@ const getActiveWorkSession = async (userId: string) => {
         return null;
     }
 
+    await processProductionShiftTimers(staff._id);
+
     // Primary session for the banner: the live `active` one if there is one,
     // otherwise the oldest held session so the editor can still see/resume it.
     const session = await ProductionWorkSessionModel.findOne({
@@ -1650,7 +1652,9 @@ const pauseWorkSession = async (sessionId: string, userId: string) => {
         throw new Error('This work is not running right now, so it cannot be put on hold. Refresh the page to see its latest status.');
     }
 
-    const now = employmentEnd(staff, session.startTime, new Date());
+    let now = employmentEnd(staff, session.startTime, new Date());
+    const shiftEnd = await productionCutoff(staff._id, lastRunStart(session), now);
+    if (shiftEnd && shiftEnd < now) now = shiftEnd;
     session.status = 'paused';
     session.pausedAt = now;
     session.pauseHistory.push({
@@ -1689,6 +1693,17 @@ const resumeWorkSession = async (sessionId: string, userId: string) => {
     }
     if (session.status !== 'paused') {
         throw new Error('This work is not on hold, so there is nothing to resume. Refresh the page to see its latest status.');
+    }
+
+    const order = await OrderModel.findById(session.orderId).select('status timeline.note').lean();
+    if (!order || (orderIsClosedForProduction(order.status) && !orderCompletedByPayment(order))) {
+        throw new Error('This order is closed. Ask your Team Leader to review the batch.');
+    }
+    if (session.pauseHistory.at(-1)?.reason === 'shift_end') {
+        const now = new Date();
+        if (!await productionCutoff(staff._id, now, now)) {
+            throw new Error('Resume this batch during your next scheduled shift or after checking in to approved overtime.');
+        }
     }
 
     await assertSessionOwnership(session);
@@ -1768,6 +1783,10 @@ const finishWorkSession = async (
         throw new Error('This work was already submitted or released, so it cannot be submitted again. Refresh the page to see the latest status.');
     }
 
+    const order = await OrderModel.findById(session.orderId).select('status timeline.note').lean();
+    if (!order || (orderIsClosedForProduction(order.status) && !orderCompletedByPayment(order))) {
+        throw new Error('This order is closed. Ask your Team Leader to review the batch.');
+    }
     return finalizeSessionCompletion(session, {
         completedSteps: payload.completedSteps,
         notes: payload.notes,
@@ -1799,6 +1818,10 @@ const finalizeSessionCompletion = async (
     assertEmployedOn(staff, new Date());
 
     const now = new Date();
+    if (await holdExpiredProductionSession(session, now)) {
+        const held = await ProductionWorkSessionModel.findById(session._id);
+        if (held) session = held;
+    }
 
     // Close any open hold so its elapsed time is excluded from the total.
     if (session.status === 'paused' && session.pausedAt) {
@@ -1818,6 +1841,7 @@ const finalizeSessionCompletion = async (
     const durationSeconds = Math.max(1, computeEffectiveSeconds(session, now));
 
     const order = await OrderModel.findById(session.orderId).lean();
+    if (!order) throw new Error('The order was removed. Release this batch to close it.');
     const orderRequiredSteps =
         order?.requiredSteps && order.requiredSteps.length > 0
             ? order.requiredSteps.map((s) => s.name)
@@ -1849,6 +1873,7 @@ const finalizeSessionCompletion = async (
         throw new Error('Complete every required micro-service on every image before marking Quality Check done.');
     }
 
+    const submissionShift = await productionShiftAt(staff._id, staff.branchId, now);
     const imageUpdates = [];
     for (const image of images) {
         // A step already recorded for this image (from a previous session)
@@ -1864,7 +1889,7 @@ const finalizeSessionCompletion = async (
             image.completedSteps.push({
                 stepName,
                 completedBy: staff._id,
-                shiftId: session.shiftId || null,
+                shiftId: submissionShift?._id ?? null,
                 completedAt: now,
                 durationSeconds: Math.floor(durationSeconds / session.imageCount),
                 sessionId: session._id,
@@ -1930,15 +1955,15 @@ const finalizeSessionCompletion = async (
 
     // Auto-sync into daily shift production record for seamless supervisor reporting
     try {
-        if (session.shiftId) {
-            const startOfToday = new Date(now);
-            startOfToday.setHours(0, 0, 0, 0);
-            const endOfToday = new Date(now);
-            endOfToday.setHours(23, 59, 59, 999);
+        if (submissionShift) {
+            const occurrence = shiftOccurrence(submissionShift, now);
+            const shiftDate = occurrence && occurrence.end > now ? occurrence.start : now;
+            const startOfToday = getBDStartOfDay(shiftDate);
+            const endOfToday = getBDEndOfDay(shiftDate);
 
             const existingShiftLog = await ShiftProductionModel.findOne({
                 orderId: session.orderId,
-                shiftId: session.shiftId,
+                shiftId: submissionShift._id,
                 date: { $gte: startOfToday, $lte: endOfToday },
                 'qc.checkedAt': { $exists: false },
             });
@@ -1962,9 +1987,9 @@ const finalizeSessionCompletion = async (
             } else {
                 await (ShiftProductionModel as any).create({
                     orderId: session.orderId,
-                    shiftId: session.shiftId,
+                    shiftId: submissionShift._id,
                     branchId: session.branchId || staff.branchId,
-                    date: now,
+                    date: startOfToday,
                     teamLeaderId: staff.userId,
                     stage: 'other',
                     customStageName: uniqueCompletedSteps.join(', '),
@@ -1996,7 +2021,7 @@ const finalizeSessionCompletion = async (
 
     const totalOrderImages = (await logicalImageStats([session.orderId])).get(String(session.orderId))?.totalRegistered || 0;
 
-    if (totalOrderImages >= (order?.imageQuantity || 1) && remainingIncompleteImages === 0) {
+    if (!orderIsClosedForProduction(order.status) && totalOrderImages >= order.imageQuantity && remainingIncompleteImages === 0) {
         const pendingQc = await OrderImageModel.countDocuments({ orderId: session.orderId, status: 'pending_qc' });
         if (pendingQc === 0) {
             await OrderModel.findByIdAndUpdate(session.orderId, {
@@ -2120,7 +2145,12 @@ const cancelWorkSession = async (
     }
 
     const now = new Date();
-    session.durationSeconds = computeEffectiveSeconds(session as any, now);
+    const cutoff = session.status === 'active' ? await productionCutoff(session.staffId, lastRunStart(session), now) : null;
+    if (cutoff && cutoff < now) {
+        session.pauseHistory.push({ pausedAt: cutoff, resumedAt: now, reason: 'shift_end' });
+        session.totalPausedSeconds += Math.floor((now.getTime() - cutoff.getTime()) / 1000);
+    }
+    session.durationSeconds = computeEffectiveSeconds(session, now);
     session.status = 'cancelled';
     session.endTime = now;
     session.pausedAt = null;
@@ -2218,6 +2248,16 @@ const reassignWorkSession = async (
     }
 
     const now = new Date();
+    const order = await OrderModel.findById(oldSession.orderId).select('status timeline.note').lean();
+    if (!order || (orderIsClosedForProduction(order.status) && !orderCompletedByPayment(order))) {
+        throw new Error('This order is closed. Submit verified work or release the batch before assigning it again.');
+    }
+    const cutoff = oldSession.status === 'active'
+        ? await productionCutoff(oldSession.staffId, lastRunStart(oldSession), now) : null;
+    if (cutoff && cutoff < now) {
+        oldSession.pauseHistory.push({ pausedAt: cutoff, resumedAt: now, reason: 'shift_end' });
+        oldSession.totalPausedSeconds += Math.floor((now.getTime() - cutoff.getTime()) / 1000);
+    }
 
     // Freeze the outgoing session's effective time.
     if (oldSession.status === 'paused' && oldSession.pausedAt) {
@@ -2243,19 +2283,13 @@ const reassignWorkSession = async (
     oldSession.closeReason =
         payload.note || `Reassigned to ${(newStaff.userId as any)?.name || 'another editor'}`;
 
-    let shiftId: Types.ObjectId | null = oldSession.shiftId || null;
-    if (newStaff.branchId) {
-        const branchShift = await ShiftModel.findOne({
-            branchId: newStaff.branchId as Types.ObjectId,
-        }).lean();
-        if (branchShift) shiftId = branchShift._id as Types.ObjectId;
-    }
+    const shift = await assignedShift(newStaff._id, now);
 
     await assertSessionOwnership(oldSession);
     const newSession = (await (ProductionWorkSessionModel as any).create({
         staffId: newStaff._id,
         orderId: oldSession.orderId,
-        shiftId,
+        shiftId: shift?._id ?? null,
         branchId: (newStaff.branchId as Types.ObjectId) || oldSession.branchId || null,
         imageNames: oldSession.imageNames,
         imageCount: oldSession.imageCount,
@@ -2325,47 +2359,6 @@ const reassignWorkSession = async (
  * else in production works with the client ID alone.
  */
 /* ── Shift / roster helpers (all times Asia/Dhaka) ─────────────────────── */
-const parseClock = (value?: string | null) => {
-    const m = /^(\d{1,2}):(\d{2})/.exec(value || '');
-    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
-};
-const bdClockFormatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Dhaka',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-});
-const bdMinutesOfDay = (date: Date) => {
-    const parts = bdClockFormatter.formatToParts(date);
-    const hour = Number(parts.find((p) => p.type === 'hour')?.value);
-    const minute = Number(parts.find((p) => p.type === 'minute')?.value);
-    return (hour % 24) * 60 + minute;
-};
-/** True when the minute-of-day falls inside the shift, including overnight shifts. */
-const shiftContainsMinute = (
-    shift: { startTime?: string | null; endTime?: string | null },
-    minute: number
-) => {
-    const start = parseClock(shift.startTime);
-    const end = parseClock(shift.endTime);
-    if (start === null || end === null || start === end) return false;
-    return start < end ? minute >= start && minute < end : minute >= start || minute < end;
-};
-/** Latest occurrence of the shift that has already started, as an absolute range. */
-const shiftWindow = (
-    shift: { startTime?: string | null; endTime?: string | null },
-    now: Date
-) => {
-    const start = parseClock(shift.startTime);
-    const end = parseClock(shift.endTime);
-    if (start === null || end === null || start === end) {
-        return { start: getBDStartOfDay(now), end: getBDEndOfDay(now) };
-    }
-    let from = new Date(getBDStartOfDay(now).getTime() + start * 60000);
-    if (from > now) from = new Date(from.getTime() - 86400000);
-    const minutes = (end - start + 1440) % 1440;
-    return { start: from, end: new Date(from.getTime() + minutes * 60000) };
-};
 const ROSTER_ROLES = new Set(['staff', 'teamleader']);
 const ROSTER_DEPARTMENTS = new Set(['production', 'postproduction']);
 /** Team leader, any photo editor level (junior/senior/executive…), or quality assurance. */
@@ -2393,6 +2386,7 @@ const canViewClientName = (role?: string) =>
  */
 const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftParam?: string) => {
     await freezeInactiveWorkSessions();
+    const cutoffs = await processProductionShiftTimers();
     const canSeeClientName = canViewClientName(userRole);
     // Branch scoping for the supervisor floor monitor: every supervisor except
     // super_admin only sees sessions from their own branch. Super admins — and
@@ -2418,7 +2412,7 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
         })
         .populate({
             path: 'orderId',
-            select: 'orderName deadline priority imageQuantity requiredSteps status clientId',
+            select: 'orderName deadline priority imageQuantity requiredSteps status clientId timeline.note',
             populate: { path: 'clientId', select: 'clientId name' },
         })
         .populate('shiftId', 'name code')
@@ -2442,7 +2436,7 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
     // Order-level progress so a supervisor can read "this editor holds N of the
     // order's M images, and K have been registered/finished so far".
     const orderIds = Array.from(
-        new Set(sessions.map((s: any) => String(s.orderId?._id)).filter(Boolean))
+        new Set(sessions.map((s: any) => s.orderId?._id).filter(Boolean).map(String))
     ).map((id) => new Types.ObjectId(id));
     const progressRows = orderIds.length
         ? await OrderImageModel.aggregate([
@@ -2462,6 +2456,10 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
     }
 
     const mapped = sessions.map((s: any) => {
+        const reviewReason = !s.orderId ? 'Order was removed'
+            : orderIsClosedForProduction(s.orderId.status) && !orderCompletedByPayment(s.orderId) ? 'Order is closed'
+            : s.status === 'active' && cutoffs.get(String(s._id)) === null ? 'No confirmed shift or active overtime'
+            : null;
         const effectiveSeconds = computeEffectiveSeconds(s, now);
         const progress = orderProgress.get(String(s.orderId?._id)) || {
             registered: 0,
@@ -2473,6 +2471,9 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
             _id: s._id,
             status: s.status,
             isOnHold: s.status === 'paused',
+            reviewReason,
+            autoHeld: s.status === 'paused' && s.pauseHistory?.at(-1)?.reason === 'shift_end',
+            staffShiftId: s.shiftId?._id ? String(s.shiftId._id) : null,
             staff: {
                 _id: s.staffId?._id,
                 staffId: s.staffId?.staffId,
@@ -2482,7 +2483,7 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
             },
             order: {
                 _id: s.orderId?._id,
-                orderName: s.orderId?.orderName,
+                orderName: s.orderId?.orderName ?? 'Removed order',
                 deadline: s.orderId?.deadline,
                 priority: s.orderId?.priority,
                 imageQuantity: s.orderId?.imageQuantity,
@@ -2514,58 +2515,53 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
     const shiftQuery: Record<string, unknown> = { isActive: true };
     if (viewerBranchId) shiftQuery.branchId = viewerBranchId;
     const shiftDocs = await ShiftModel.find(shiftQuery)
-        .select('name code startTime endTime isFlexible')
+        .select('name code startTime endTime isFlexible workDays branchId')
         .sort({ startTime: 1, name: 1 })
         .lean();
-    const nowMinutes = bdMinutesOfDay(now);
-    // Several shifts can overlap, so "now" means every shift running right now.
-    const runningShifts = shiftDocs.filter((sh: any) => shiftContainsMinute(sh, nowMinutes));
-    const runningShiftIds = runningShifts.map((sh: any) => String(sh._id));
-    const chosenShift =
-        shiftParam && shiftParam !== 'all' && shiftParam !== 'now'
-            ? shiftDocs.find((sh: any) => String(sh._id) === shiftParam)
-            : undefined;
-    const mode: 'all' | 'now' | 'shift' =
-        shiftParam === 'all' ? 'all' : chosenShift ? 'shift' : 'now';
-    const scopeShifts: any[] =
-        mode === 'shift' ? [chosenShift] : mode === 'now' ? runningShifts : [];
-    const selectedShiftId = mode === 'shift' ? String(chosenShift!._id) : mode;
-    const windows = scopeShifts.map((sh) => shiftWindow(sh, now));
+    const overtime = await productionOvertimeWindows(shiftDocs.map((shift) => shift._id), now);
+    const runningShifts = shiftDocs.filter((shift) => {
+        const period = shiftOccurrence(shift, now);
+        return (period && period.end > now) || overtime.get(String(shift._id))?.some((slot) => slot.end > now);
+    });
+    const runningShiftIds = runningShifts.map((shift) => String(shift._id));
+    const chosenShift = shiftDocs.find((shift) => String(shift._id) === shiftParam);
+    const scopeShifts = chosenShift ? [chosenShift] : shiftParam === 'all' ? [] : runningShifts;
+    const selectedShiftId = chosenShift ? String(chosenShift._id) : shiftParam === 'all' ? 'all' : 'now';
+    const scopeIds = new Set(scopeShifts.map((shift) => String(shift._id)));
+    const dayWindow = { start: getBDStartOfDay(now), end: new Date(getBDEndOfDay(now).getTime() + 1) };
+    const windows = scopeShifts.map((shift) => {
+        const scheduled = shiftOccurrence(shift, now) ?? dayWindow;
+        const slots = overtime.get(String(shift._id))?.filter((slot) =>
+            slot.end >= scheduled.start && slot.start.getTime() < scheduled.start.getTime() + 86400000) ?? [];
+        return {
+            start: new Date(Math.min(+scheduled.start, ...slots.map((slot) => +slot.start))),
+            end: new Date(Math.max(+scheduled.end, ...slots.map((slot) => +slot.end))),
+        };
+    });
     const window = windows.length
         ? {
-              start: new Date(Math.min(...windows.map((w) => w.start.getTime()))),
-              end: new Date(Math.max(...windows.map((w) => w.end.getTime()))),
-          }
-        : { start: getBDStartOfDay(now), end: getBDEndOfDay(now) };
+            start: new Date(Math.min(...windows.map((period) => +period.start))),
+            end: new Date(Math.max(...windows.map((period) => +period.end))),
+        }
+        : dayWindow;
 
-    // ── Roster: Production staff / team leaders who edit or QA ─────────────
-    const rosterQuery: Record<string, unknown> = { $expr: employmentExpr() };
+    const rosterQuery: Record<string, unknown> = { $expr: employmentExpr(window.start) };
     if (viewerBranchId) rosterQuery.branchId = viewerBranchId;
-    if (scopeShifts.length) {
-        const assigned = await ShiftAssignmentModel.find({
-            shiftId: { $in: scopeShifts.map((sh) => sh._id) },
-            isActive: true,
-        })
-            .select('staffId')
-            .lean();
-        // Assigned to this shift, or took images during it (assignments can lag behind real work).
-        const workedInWindow = await ProductionWorkSessionModel.distinct('staffId', {
-            startTime: { $gte: window.start, $lte: window.end },
-            status: { $in: ['active', 'paused', 'completed', 'reassigned'] },
-        });
-        rosterQuery._id = {
-            $in: [...assigned.map((a: any) => a.staffId), ...workedInWindow],
-        };
-    }
     const staffDocs = await StaffModel.find(rosterQuery)
-        .select('staffId designation department userId')
+        .select('staffId designation department userId branchId')
         .populate('userId', 'name image role')
         .lean();
-    const eligible = staffDocs.filter((st: any) => isProductionRosterStaff(st));
-    const eligibleIds = new Set(eligible.map((st: any) => String(st._id)));
-
-    // Only sessions owned by roster staff are shown on this screen.
-    const visible = mapped.filter((s) => eligibleIds.has(String(s.staff._id)));
+    const report = await productionShiftReport(shiftDocs, scopeIds, window, staffDocs.map((staff: any) => ({
+        _id: staff._id, userId: staff.userId?._id, branchId: staff.branchId,
+    })), now, cutoffs);
+    const visible = mapped.filter((session) => {
+        if (!scopeIds.size) return true;
+        if (selectedShiftId === 'now' && (session.reviewReason ||
+            report.overtimeWindows.get(String(session.staff._id))?.some((slot) => !slot.id && slot.start <= now && now < slot.end))) return true;
+        const at = session.isOnHold && session.pausedAt ? +session.pausedAt - 1 : +now;
+        return report.matchesShift(String(session.staff._id), at) ||
+            (session.isOnHold && !!session.staffShiftId && scopeIds.has(session.staffShiftId));
+    });
 
     const byStaffMap = new Map<string, any>();
     for (const s of visible) {
@@ -2590,47 +2586,36 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
         }
     }
 
-    // Everyone who took images inside this shift window (finished or not).
-    const windowRows = eligible.length
-        ? await ProductionWorkSessionModel.aggregate([
-              {
-                  $match: {
-                      staffId: { $in: eligible.map((st: any) => st._id) },
-                      status: { $in: ['active', 'paused', 'completed', 'reassigned'] },
-                      startTime: { $gte: window.start, $lte: window.end },
-                  },
-              },
-              {
-                  $group: {
-                      _id: '$staffId',
-                      images: { $sum: '$imageCount' },
-                      seconds: { $sum: '$durationSeconds' },
-                      lastEndTime: { $max: '$endTime' },
-                  },
-              },
-          ])
-        : [];
-    const windowByStaff = new Map(windowRows.map((r: any) => [String(r._id), r]));
-    const roster = eligible
-        .map((st: any) => {
-            const mine = visible.filter((m) => String(m.staff._id) === String(st._id));
-            const stats = windowByStaff.get(String(st._id));
-            const tookWork = mine.length > 0 || !!stats;
-            const state: 'working' | 'not_working' = tookWork ? 'working' : 'not_working';
-            return {
-                staffId: st._id,
-                employeeId: st.staffId,
-                name: st.userId?.name || st.staffId,
-                image: st.userId?.image || null,
-                designation: st.designation,
+    const sessionsByStaff = Map.groupBy(visible, (session) => String(session.staff._id));
+    const roster = staffDocs
+        .flatMap((staff: any) => {
+            const staffId = String(staff._id);
+            const mine = sessionsByStaff.get(staffId) ?? [];
+            const stats = report.rows.get(staffId);
+            const contributed = !!stats && (stats.steps > 0 || stats.approved.size > 0 || stats.seconds > 0 || stats.unallocatedSeconds > 0 || stats.submitted.size > 0);
+            const assignedInScope = !scopeIds.size || scopeShifts.some((shift, index) =>
+                String(report.assignedOn(staffId, +getBDStartOfDay(windows[index]!.start))?.shiftId) === String(shift._id));
+            if (!mine.length && !contributed && !(isProductionRosterStaff(staff) && assignedInScope)) return [];
+            const state = mine.some((session) => !session.isOnHold && !session.reviewReason) ? 'working' as const
+                : mine.some((session) => session.reviewReason) || stats?.unallocatedSeconds ? 'needs_review' as const
+                : mine.length ? 'on_hold' as const
+                : contributed ? 'finished' as const : 'not_working' as const;
+            return [{
+                staffId: staff._id,
+                employeeId: staff.staffId,
+                name: staff.userId?.name || staff.staffId,
+                image: staff.userId?.image || null,
+                designation: staff.designation,
                 state,
-                onHold: mine.length > 0 && mine.every((m) => m.isOnHold),
-                sessionIds: mine.map((m) => m._id),
-                pendingImages: mine.reduce((acc, m) => acc + m.imageCount, 0),
-                todayImages: stats?.images || 0,
-                todaySeconds: stats?.seconds || 0,
-                lastActiveAt: stats?.lastEndTime || null,
-            };
+                onHold: state === 'on_hold',
+                sessionIds: mine.map((session) => session._id),
+                pendingImages: mine.reduce((total, session) => total + session.imageCount, 0),
+                todayImages: stats?.submitted.size ?? 0,
+                submittedSteps: stats?.steps ?? 0,
+                approvedImages: stats?.approved.size ?? 0,
+                todaySeconds: stats?.seconds ?? 0,
+                lastActiveAt: stats?.lastEndTime ?? null,
+            }];
         })
         .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -2656,11 +2641,11 @@ const getLiveWorkSessions = async (userId?: string, userRole?: string, shiftPara
             notWorkingEditors: roster.filter((r) => r.state === 'not_working').length,
             onHoldEditors: roster.filter((r) => r.onHold).length,
             pendingImages: roster.reduce((acc, r) => acc + r.pendingImages, 0),
-            editorsWorking: byStaffMap.size,
-            activeSessions: visible.filter((s) => !s.isOnHold).length,
+            editorsWorking: roster.filter((record) => record.state === 'working').length,
+            activeSessions: visible.filter((s) => !s.isOnHold && !s.reviewReason).length,
             heldSessions: visible.filter((s) => s.isOnHold).length,
             imagesInProgress: visible
-                .filter((s) => !s.isOnHold)
+                .filter((s) => !s.isOnHold && !s.reviewReason)
                 .reduce((acc, s) => acc + s.imageCount, 0),
         },
     };
@@ -2827,7 +2812,7 @@ const qcApproveImages = async (
     const orderJustCompleted =
         totalOrderImages >= order.imageQuantity &&
         remainingIncompleteImages === 0 &&
-        order.status !== 'completed';
+        !orderIsClosedForProduction(order.status);
 
     if (orderJustCompleted) {
         order.status = 'completed';

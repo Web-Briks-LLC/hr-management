@@ -65,6 +65,7 @@ import { useSocket } from "@/contexts/SocketContext";
 import {
   resolveOrderSteps,
   type ILiveWorkSession,
+  type ILiveRosterEntry,
 } from "@/types/production.type";
 import {
   Users,
@@ -80,6 +81,8 @@ import {
   Search,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
+
+type ProductionMutationError = { data?: { message?: string } };
 
 /** Live elapsed + cumulative seconds for a session, ticked client-side. */
 function useLiveClock() {
@@ -116,7 +119,7 @@ export function FloorMonitor() {
 
   // null = follow the shift that is running right now (Bangladesh time).
   const [shiftChoice, setShiftChoice] = useState<string | null>(null);
-  const { data, isLoading, refetch, isFetching } = useGetLiveWorkSessionsQuery(
+  const { currentData: data, isLoading, refetch, isFetching, isError } = useGetLiveWorkSessionsQuery(
     shiftChoice ? { shiftId: shiftChoice } : undefined,
     { pollingInterval: 20000 },
   );
@@ -207,8 +210,8 @@ export function FloorMonitor() {
       }).unwrap();
       toast.success(res.message || "Session force-finished");
       closeDialog();
-    } catch (e: any) {
-      toast.error(e?.data?.message || "We could not submit this work. Refresh the page and try again.");
+    } catch (error) {
+      toast.error((error as ProductionMutationError)?.data?.message || "We could not submit this work. Refresh the page and try again.");
     }
   };
 
@@ -225,8 +228,8 @@ export function FloorMonitor() {
       }).unwrap();
       toast.success(res.message || "Session reassigned");
       closeDialog();
-    } catch (e: any) {
-      toast.error(e?.data?.message || "We could not hand this work over. Refresh the page and try again.");
+    } catch (error) {
+      toast.error((error as ProductionMutationError)?.data?.message || "We could not hand this work over. Refresh the page and try again.");
     }
   };
 
@@ -239,15 +242,15 @@ export function FloorMonitor() {
       }).unwrap();
       toast.success(res.message || "Session cancelled");
       closeDialog();
-    } catch (e: any) {
-      toast.error(e?.data?.message || "We could not release these images. Refresh the page and try again.");
+    } catch (error) {
+      toast.error((error as ProductionMutationError)?.data?.message || "We could not release these images. Refresh the page and try again.");
     }
   };
 
   type ViewTab = "working" | "not_working" | "all";
   const shifts = data?.data?.shifts || [];
   const selectedShiftValue =
-    shiftChoice ?? data?.data?.selectedShiftId ?? "now";
+    shiftChoice ?? "now";
   const runningShiftIds = data?.data?.runningShiftIds || [];
   const runningNames = shifts
     .filter((sh) => runningShiftIds.includes(sh._id))
@@ -297,7 +300,7 @@ export function FloorMonitor() {
   const from = (safePage - 1) * limit;
   const to = safePage * limit;
 
-  const stateBadge = (state: "working" | "on_hold" | "not_working") =>
+  const stateBadge = (state: ILiveRosterEntry["state"]) =>
     state === "working" ? (
       <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 text-xs font-bold">
         Working
@@ -306,9 +309,11 @@ export function FloorMonitor() {
       <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30 text-xs font-bold">
         On hold
       </Badge>
+    ) : state === "needs_review" ? (
+      <Badge variant="destructive">Needs review</Badge>
     ) : (
       <Badge variant="outline" className="text-xs font-semibold text-muted-foreground">
-        Not working
+        {state === "finished" ? "Activity recorded" : "No activity"}
       </Badge>
     );
 
@@ -323,14 +328,14 @@ export function FloorMonitor() {
     {
       label: "Working",
       value: summary.workingEditors,
-      hint: "Took images in this shift",
+      hint: "Editors with a running batch",
       icon: Activity,
       tone: "green" as const,
     },
     {
-      label: "Not working",
+      label: "No activity",
       value: summary.notWorkingEditors,
-      hint: "Have not taken any images",
+      hint: "No batch or QA recorded",
       icon: UserX,
       tone: "blue" as const,
     },
@@ -369,12 +374,21 @@ export function FloorMonitor() {
     </TableRow>
   );
 
+  if (isError) {
+    return (
+      <div role="alert" className="flex items-center gap-3">
+        <p>Team activity could not load.</p>
+        <Button variant="outline" onClick={() => refetch()}>Retry</Button>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         {stats.map((s) => (
-          <StatTile key={s.label} {...s} isLoading={isLoading} />
+          <StatTile key={s.label} {...s} isLoading={isLoading || (isFetching && !data)} />
         ))}
       </div>
 
@@ -387,9 +401,8 @@ export function FloorMonitor() {
                 Team activity
               </CardTitle>
               <CardDescription className="mt-1">
-                Shows the production editing and QA team for the selected shift
-                (Bangladesh time): who took images, who has not, and how much
-                work is still pending. Updates live.
+                Live batches, submitted editing steps and QA approvals by shift
+                (Bangladesh time).
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -456,7 +469,7 @@ export function FloorMonitor() {
                 </TabsTrigger>
                 <TabsTrigger value="not_working" className="gap-2 px-4 py-2">
                   <UserX className="size-4" />
-                  Not working
+                  No activity
                   <Badge variant="secondary" className="ml-1">
                     {summary.notWorkingEditors}
                   </Badge>
@@ -508,7 +521,7 @@ export function FloorMonitor() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {isLoading
+                      {(isLoading || (isFetching && !data))
                         ? skeletonRows(8)
                         : workingRows.length === 0
                           ? emptyRow(
@@ -577,7 +590,12 @@ export function FloorMonitor() {
                                   </TableCell>
                                   <TableCell>
                                     {stateBadge(
-                                      s.isOnHold ? "on_hold" : "working",
+                                      s.reviewReason ? "needs_review" : s.isOnHold ? "on_hold" : "working",
+                                    )}
+                                    {(s.reviewReason || s.autoHeld) && (
+                                      <div className="text-xs text-muted-foreground">
+                                        {s.reviewReason ?? "Paused at shift end"}
+                                      </div>
                                     )}
                                   </TableCell>
                                   <TableCell className="font-mono font-bold">
@@ -614,12 +632,14 @@ export function FloorMonitor() {
                                         className="text-sm"
                                       >
                                         <DropdownMenuItem
+                                          disabled={!s.order._id}
                                           onClick={() => openFinish(s)}
                                         >
                                           <CheckCircle2 className="mr-2 h-3.5 w-3.5 text-emerald-600" />
                                           Submit completed steps
                                         </DropdownMenuItem>
                                         <DropdownMenuItem
+                                          disabled={!s.order._id || s.reviewReason === "Order is closed"}
                                           onClick={() => openReassign(s)}
                                         >
                                           <UserCog className="mr-2 h-3.5 w-3.5 text-blue-600" />
@@ -655,15 +675,15 @@ export function FloorMonitor() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {isLoading
+                      {(isLoading || (isFetching && !data))
                         ? skeletonRows(4)
                         : idleRows.length === 0
                           ? emptyRow(
                               4,
-                              "Everyone in this shift has taken work",
+                              "No matching editors",
                               needle
                                 ? "No editor matches your search."
-                                : "Editors who have not taken any images will be listed here.",
+                                : "Editors without a batch or QA activity will be listed here.",
                             )
                           : idleRows.slice(from, to).map((e) => (
                               <TableRow
@@ -689,7 +709,7 @@ export function FloorMonitor() {
                                         new Date(e.lastActiveAt),
                                         { addSuffix: true },
                                       )
-                                    : "Nothing taken in this shift"}
+                                    : "No activity recorded"}
                                 </TableCell>
                               </TableRow>
                             ))}
@@ -706,16 +726,17 @@ export function FloorMonitor() {
                         <TableHead>Status</TableHead>
                         <TableHead>Working on</TableHead>
                         <TableHead className="text-right">Pending</TableHead>
-                        <TableHead className="text-right">Done today</TableHead>
-                        <TableHead className="text-right">Time today</TableHead>
+                        <TableHead className="text-right">Editing submitted</TableHead>
+                        <TableHead className="text-right">QC approved</TableHead>
+                        <TableHead className="text-right">Time in shift</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {isLoading
-                        ? skeletonRows(6)
+                      {(isLoading || (isFetching && !data))
+                        ? skeletonRows(7)
                         : allRows.length === 0
                           ? emptyRow(
-                              6,
+                              7,
                               "No editors found",
                               "Try a different search.",
                             )
@@ -739,7 +760,7 @@ export function FloorMonitor() {
                                     />
                                   </TableCell>
                                   <TableCell>
-                                    {stateBadge(e.onHold ? "on_hold" : e.state)}
+                                    {stateBadge(e.state)}
                                   </TableCell>
                                   <TableCell>
                                     {first ? (
@@ -765,7 +786,10 @@ export function FloorMonitor() {
                                     {e.pendingImages}
                                   </TableCell>
                                   <TableCell className="text-right font-mono">
-                                    {e.todayImages}
+                                    {e.submittedSteps} steps · {e.todayImages} images
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono">
+                                    {e.approvedImages}
                                   </TableCell>
                                   <TableCell className="text-right font-mono">
                                     {e.todaySeconds

@@ -10,6 +10,8 @@ import type {
 } from '../types/order.type.js';
 import mongoose from 'mongoose';
 import earningService from './earning.service.js';
+import { ensureProductionGuards, lockProductionGuards } from './production-transaction.js';
+import { checkProductionBeforeClosing, orderIsClosedForProduction } from './production-order-status.js';
 import { escapeRegex } from '../lib/sanitize.js';
 
 interface CreateOrderData {
@@ -341,7 +343,7 @@ async function getAllOrdersFromDB(filters: GetOrdersFilters): Promise<{
     });
 
     // Sort
-    pipeline.push({ $sort: { orderDate: -1 } });
+    pipeline.push({ $sort: { orderDate: -1, createdAt: -1, _id: -1 } });
 
     // Pagination
     const skip = (page - 1) * limit;
@@ -478,10 +480,16 @@ async function updateOrderInDB(
     id: string,
     data: UpdateOrderData,
 ): Promise<IOrder | null> {
+    const keys = data.status && orderIsClosedForProduction(data.status) ? [`order:${id}`] : [];
+    if (keys.length) await ensureProductionGuards(keys);
     const session = await mongoose.startSession();
     session.startTransaction();
 
     try {
+        if (keys.length && data.status) {
+            await lockProductionGuards(keys, session);
+            await checkProductionBeforeClosing(id, data.status, session);
+        }
         // Handle status changes
         if (data.status === 'completed' && !data.completedAt) {
             data.completedAt = new Date();
@@ -644,7 +652,7 @@ async function updateOrderStatusWithTimeline(
         updateData.$inc = { revisionCount: 1 };
     }
 
-    return OrderModel.findByIdAndUpdate(id, updateData, {
+    const update = () => OrderModel.findByIdAndUpdate(id, updateData, {
         new: true,
         runValidators: true,
     })
@@ -655,6 +663,14 @@ async function updateOrderStatusWithTimeline(
         .populate('services', 'name')
         .populate('returnFileFormat', 'name extension')
         .lean();
+    if (!orderIsClosedForProduction(status)) return update();
+    const keys = [`order:${id}`];
+    await ensureProductionGuards(keys);
+    return mongoose.connection.transaction(async (session) => {
+        await lockProductionGuards(keys, session);
+        await checkProductionBeforeClosing(id, status, session);
+        return update();
+    });
 }
 
 // Extend deadline

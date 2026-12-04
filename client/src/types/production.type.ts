@@ -229,6 +229,8 @@ export interface IProductionStats {
     summary: {
         totalImages: number;
         todayImages: number;
+    submittedSteps: number;
+    approvedImages: number;
         activeOrders: number;
         activeRevisions: number;
     };
@@ -492,6 +494,8 @@ export interface ILiveWorkSession {
     _id: string;
     status: 'active' | 'paused';
     isOnHold: boolean;
+    autoHeld?: boolean;
+    reviewReason?: string | null;
     staff: {
         _id: string;
         staffId?: string;
@@ -500,7 +504,7 @@ export interface ILiveWorkSession {
         designation?: string;
     };
     order: {
-        _id: string;
+        _id?: string;
         orderName: string;
         deadline?: string;
         priority?: string;
@@ -565,11 +569,13 @@ export interface ILiveRosterEntry {
     name: string;
     image?: string | null;
     designation?: string;
-    state: 'working' | 'not_working';
+    state: 'working' | 'not_working' | 'on_hold' | 'finished' | 'needs_review';
     onHold: boolean;
     pendingImages: number;
     sessionIds: string[];
     todayImages: number;
+    submittedSteps: number;
+    approvedImages: number;
     todaySeconds: number;
     lastActiveAt: string | null;
 }

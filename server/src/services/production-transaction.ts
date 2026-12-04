@@ -1,4 +1,4 @@
-import mongoose, { Schema, model } from 'mongoose';
+import mongoose, { Schema, model, type ClientSession } from 'mongoose';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import WorkSession from '../models/production-session.model.js';
 import Staff from '../models/staff.model.js';
@@ -39,6 +39,25 @@ export function resolveImageNames(requested: string[], existing: string[]): stri
     return resolved;
 }
 
+export async function ensureProductionGuards(keys: string[]) {
+    for (const key of keys) {
+        try {
+            await Guard.updateOne(
+                { _id: key },
+                { $setOnInsert: { version: 0 } },
+                { upsert: true },
+            );
+        } catch (error: any) {
+            if (error.code !== 11000) throw error;
+        }
+    }
+}
+
+export async function lockProductionGuards(keys: string[], session?: ClientSession) {
+    for (const key of keys)
+        await Guard.updateOne({ _id: key }, { $inc: { version: 1 } }, session ? { session } : {});
+}
+
 /** Serializes conflicting order/editor operations across server instances. Unrelated
  * orders remain concurrent. Requires a replica set; never falls back to unsafe writes. */
 export function productionMutation<T extends (...args: any[]) => Promise<any>>(
@@ -66,26 +85,12 @@ export function productionMutation<T extends (...args: any[]) => Promise<any>>(
                 ...(payload.newStaffId ? [`staff:${payload.newStaffId}`] : []),
             ]),
         ].sort();
-        for (const key of keys) {
-            try {
-                await Guard.updateOne(
-                    { _id: key },
-                    { $setOnInsert: { version: 0 } },
-                    { upsert: true },
-                );
-            } catch (error: any) {
-                if (error.code !== 11000) throw error;
-            }
-        }
+        await ensureProductionGuards(keys);
         let callbacks: Array<() => void> = [];
         const result = await mongoose.connection.transaction(async () => {
             callbacks = []; // withTransaction may retry; discard events from aborted attempts.
             return productionNotifications.run(callbacks, async () => {
-                for (const key of keys)
-                    await Guard.updateOne(
-                        { _id: key },
-                        { $inc: { version: 1 } },
-                    );
+                await lockProductionGuards(keys);
                 const current = sessionId
                     ? await WorkSession.findById(sessionId).lean()
                     : null;
@@ -144,6 +149,7 @@ export function productionMutation<T extends (...args: any[]) => Promise<any>>(
                         payload.instruction ||
                         (typeof args[2] === 'string' ? args[2] : undefined),
                     completedSteps: payload.completedSteps || [],
+                    ...(action === 'submitted' && payload.qcCompleted ? { qcApproved: true } : {}),
                     previousImages,
                 });
                 return value;

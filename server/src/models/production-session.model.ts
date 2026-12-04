@@ -86,8 +86,11 @@ const productionWorkSessionSchema = new Schema<IProductionWorkSession>(
                 pausedAt: { type: Date, required: true },
                 resumedAt: { type: Date, default: null },
                 byUserId: { type: Schema.Types.ObjectId, ref: 'User' },
+                reason: { type: String, enum: ['shift_end', 'order_closed'] },
             },
         ],
+
+        shiftReminderFor: Date,
 
         // --- Reassignment chain ---
         // On reassign the old session is closed with status 'reassigned' (its

@@ -11,6 +11,7 @@ export interface IProductionSessionPauseEntry {
     pausedAt: Date;
     resumedAt?: Date | null;
     byUserId?: Types.ObjectId | null;
+    reason?: 'shift_end' | 'order_closed';
 }
 
 export interface IProductionWorkSession extends Document {
@@ -29,6 +30,7 @@ export interface IProductionWorkSession extends Document {
     notes?: string | null;
     pausedAt?: Date | null;
     totalPausedSeconds: number;
+    shiftReminderFor?: Date;
     pauseHistory: IProductionSessionPauseEntry[];
     priorAccumulatedSeconds: number;
     reassignedFromSessionId?: Types.ObjectId | null;

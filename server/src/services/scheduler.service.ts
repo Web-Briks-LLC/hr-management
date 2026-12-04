@@ -5,6 +5,7 @@ import ShiftAssignmentModel from '../models/shift-assignment.model.js';
 import StaffModel from '../models/staff.model.js';
 import { employmentExpr, employmentEnd } from '../utils/employment.util.js';
 import { freezeInactiveWorkSessions } from './employment-timers.service.js';
+import { processProductionShiftTimers } from './production-shift.service.js';
 import notificationService from './notification.service.js';
 import analyticsService from './analytics.service.js';
 import { sendBulkSMS } from '../utils/sms.util.js';
@@ -681,8 +682,10 @@ function startAllSchedulers() {
 
     // Overtime auto-stop - every 1 minute
     processOvertimeAutoStop().catch(console.error);
+    processProductionShiftTimers(undefined, true).catch(console.error);
     overtimeInterval = setInterval(() => {
         processOvertimeAutoStop().catch(console.error);
+        processProductionShiftTimers(undefined, true).catch(console.error);
     }, ONE_MINUTE);
     console.log('[Scheduler] Overtime auto-stop: Running every 1 minute');
 
