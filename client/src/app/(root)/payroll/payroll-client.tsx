@@ -697,6 +697,7 @@ export default function PayrollPage() {
                                     data={payrollData}
                                     month={formattedMonth}
                                     isSelectMode={isSelectMode}
+                                    canWrite={canWrite}
                                     isLocked={isLocked}
                                     branchId={branchId}
                                 />

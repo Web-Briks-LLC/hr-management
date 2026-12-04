@@ -1,7 +1,8 @@
-import { useState, useMemo } from "react";
+import { Fragment, useId, useMemo, useState } from "react";
 import {
   Table,
   TableBody,
+  TableCaption,
   TableCell,
   TableHead,
   TableHeader,
@@ -11,20 +12,17 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import {
-  Ban,
   Banknote,
+  CalendarDays,
+  ChevronDown,
   Loader2,
-  Pencil,
+  MoreHorizontal,
   RefreshCcw,
   Search,
-  CalendarDays,
+  X,
 } from "lucide-react";
 import GraceDialog from "./grace-dialog";
 import EditSalaryDialog from "./edit-salary-dialog";
@@ -44,20 +42,32 @@ interface PayrollTableProps {
   data: IPayrollItem[];
   month: string;
   isSelectMode: boolean;
+  canWrite: boolean;
   isLocked?: boolean;
   branchId?: string;
 }
+
+const formatTaka = (value: number | undefined) =>
+  value === undefined ? "—" : `৳ ${value.toLocaleString()}`;
+
+const fullTableColumn = "hidden @min-[860px]:table-cell";
 
 export default function PayrollTable({
   data,
   month,
   isSelectMode,
+  canWrite,
   isLocked = false,
   branchId,
 }: PayrollTableProps) {
   const { data: session } = useSession();
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [expandedStaffId, setExpandedStaffId] = useState<string | null>(null);
+  const detailsPrefix = useId();
+  const canChangePayroll = canWrite && !isLocked;
+  const showSelection = isSelectMode && canChangePayroll;
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [calendarStaff, setCalendarStaff] = useState<{
     id: string;
@@ -96,30 +106,22 @@ export default function PayrollTable({
     useBulkProcessPaymentMutation();
   const [undoPayment] = useUndoPaymentMutation();
 
-  // Filtered data by search
-  const filteredData = useMemo(() => {
-    if (!searchQuery.trim()) return data;
-    const q = searchQuery.toLowerCase();
-    return data.filter(
-      (d) =>
-        d.name?.toLowerCase().includes(q) ||
-        d.designation?.toLowerCase().includes(q) ||
-        d.staffId?.toLowerCase().includes(q),
-    );
-  }, [data, searchQuery]);
+  const query = searchQuery.trim().toLowerCase();
+  const filteredData = data.filter((row) => {
+    const paid = row.status === "paid";
+    const matchesStatus = statusFilter === "all" || (statusFilter === "paid" ? paid : !paid);
+    return matchesStatus && (!query || [row.name, row.staffId, row.designation]
+      .some((value) => value?.toLowerCase().includes(query)));
+  });
 
-  // Selection Logic
-  const unpaidData = filteredData.filter((d) => d.status !== "paid");
-  const isAllSelected =
-    unpaidData.length > 0 &&
-    unpaidData.every((d) => selectedStaffIds.includes(d._id));
+  const visibleUnpaidIds = filteredData.filter((row) => row.status !== "paid").map((row) => row._id);
+  const visibleSelectedCount = visibleUnpaidIds.filter((id) => selectedStaffIds.includes(id)).length;
+  const allVisibleSelected = visibleUnpaidIds.length > 0 && visibleSelectedCount === visibleUnpaidIds.length;
 
   const toggleSelectAll = () => {
-    if (isAllSelected) {
-      setSelectedStaffIds([]);
-    } else {
-      setSelectedStaffIds(unpaidData.map((d) => d._id));
-    }
+    setSelectedStaffIds((selected) => allVisibleSelected
+      ? selected.filter((id) => !visibleUnpaidIds.includes(id))
+      : [...new Set([...selected, ...visibleUnpaidIds])]);
   };
 
   const toggleSelect = (id: string) => {
@@ -175,7 +177,7 @@ export default function PayrollTable({
   );
 
   const handleBulkConfirm = async () => {
-    if (hasInvalidPayment || !selectedPayments.length) return;
+    if (!showSelection || hasInvalidPayment || !selectedPayments.length) return;
     const payments = selectedPayments.flatMap(({ staff, adjustment, payment }) =>
       payment ? [{ staffId: staff._id, ...payment, note: adjustment?.note ?? "" }] : [],
     );
@@ -205,312 +207,290 @@ export default function PayrollTable({
 
   const editedStaff = data.find((row) => row._id === editParams?.staffId);
 
+  const filtered = Boolean(query) || statusFilter !== "all";
+  const clearFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("all");
+  };
+
   return (
-    <div className="space-y-4">
-      {/* Search Bar Simplified */}
-      <div className="relative max-w-sm">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <Input
-          placeholder="Search staff..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="pl-9 h-10"
-        />
-      </div>
-
-      {/* Bulk Action Bar Simplified */}
-      {selectedStaff.length > 0 && isSelectMode && !isLocked && (
-        <div className="bg-muted border rounded-lg p-3 flex items-center justify-between animate-in fade-in duration-300">
-          <div className="text-sm font-semibold">
-            {selectedStaff.length} staff selected
-            <span className="mx-2 opacity-30">|</span>
-            Payable:{" "}
-            <span className="text-primary">
-              {totalPayableWithAdjustments === null ? "—" : `৳ ${totalPayableWithAdjustments.toLocaleString()}`}
-            </span>
+    <div className="@container min-w-0">
+      <div className="rounded-lg border bg-background">
+        <div className="flex flex-col gap-3 border-b p-3 sm:p-4 @min-[585px]:flex-row @min-[585px]:items-center">
+          <div className="relative min-w-0 flex-1 @min-[585px]:max-w-sm">
+            <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label="Search payroll staff"
+              placeholder="Search by name, staff ID or role"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="h-10 pl-9"
+            />
           </div>
-          <Button
-            size="sm"
-            onClick={() => setBulkReviewOpen(true)}
-            disabled={isBulkPaying}
-          >
-            Review & Pay
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger aria-label="Payment status" className="w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All statuses</SelectItem>
+                <SelectItem value="pending">Pending</SelectItem>
+                <SelectItem value="paid">Paid</SelectItem>
+              </SelectContent>
+            </Select>
+            {filtered && (
+              <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
+                <X aria-hidden />
+                Clear filters
+              </Button>
+            )}
+          </div>
+          <p className="text-sm tabular-nums text-muted-foreground @min-[585px]:ml-auto" role="status">
+            {filtered ? `${filteredData.length} of ${data.length}` : data.length} staff
+          </p>
         </div>
-      )}
 
-      <div className="border rounded-md overflow-hidden bg-background">
-        <Table>
-          <TableHeader className="bg-muted/50">
+        {showSelection && selectedStaff.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/40 p-3 sm:px-4">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm" role="status">
+              <span className="font-medium">{selectedStaff.length} selected</span>
+              <span className="tabular-nums text-muted-foreground">
+                {hasInvalidPayment ? "Review adjustments" : `${formatTaka(totalPayableWithAdjustments ?? undefined)} payable`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="ghost" size="sm" disabled={isBulkPaying} onClick={() => setSelectedStaffIds([])}>
+                Clear selection
+              </Button>
+              <Button type="button" size="sm" onClick={() => setBulkReviewOpen(true)} disabled={isBulkPaying}>
+                Review &amp; pay
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <Table className="table-fixed @min-[860px]:table-auto">
+          <TableCaption className="sr-only">Monthly staff salaries and attendance</TableCaption>
+          <TableHeader className="bg-muted/40">
             <TableRow className="hover:bg-transparent">
-              {isSelectMode && (
-                <TableHead className="w-[40px]">
+              {showSelection && (
+                <TableHead scope="col" className="w-10 pl-3">
                   <Checkbox
-                    checked={isAllSelected}
+                    checked={allVisibleSelected ? true : visibleSelectedCount > 0 ? "indeterminate" : false}
                     onCheckedChange={toggleSelectAll}
-                    aria-label="Select all"
-                    disabled={isLocked}
+                    aria-label="Select all visible unpaid staff"
+                    disabled={visibleUnpaidIds.length === 0 || isBulkPaying}
                   />
                 </TableHead>
               )}
-              <TableHead className="py-3 font-semibold">Staff Info</TableHead>
-              <TableHead className="text-center py-3 font-semibold">
-                Work Days
-              </TableHead>
-              <TableHead className="text-center py-3 font-semibold">
-                Present
-              </TableHead>
-              <TableHead className="text-center py-3 font-semibold">
-                Absent
-              </TableHead>
-              <TableHead className="text-center py-3 font-semibold">
-                Late
-              </TableHead>
-              <TableHead className="text-right py-3 font-semibold">
-                Per Day
-              </TableHead>
-              <TableHead className="text-right py-3 font-semibold">
-                Deducted
-              </TableHead>
-              <TableHead className="text-right py-3 font-semibold">
-                Payable
-              </TableHead>
-              <TableHead className="text-center py-3 font-semibold">
-                Action
+              <TableHead scope="col" className="px-3">Staff</TableHead>
+              <TableHead scope="col" className={fullTableColumn}>Attendance</TableHead>
+              <TableHead scope="col" className={fullTableColumn}>Late arrivals</TableHead>
+              <TableHead scope="col" className={cn(fullTableColumn, "text-right")}>Automatic deduction</TableHead>
+              <TableHead scope="col" className="w-[34%] text-right @min-[860px]:w-auto">Payment</TableHead>
+              <TableHead scope="col" className="w-12 pr-3 text-right @min-[860px]:w-28">
+                <span className="sr-only @min-[860px]:not-sr-only">Actions</span>
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {filteredData.length === 0 ? (
-              <TableRow>
-                <TableCell
-                  colSpan={isSelectMode ? 10 : 9}
-                  className="h-24 text-center"
-                >
-                  {searchQuery
-                    ? "No staff match your search."
-                    : "No payroll data found for this month."}
+            {filteredData.length === 0 && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={showSelection ? 7 : 6} className="h-28 whitespace-normal text-center">
+                  <div className="font-medium">{filtered ? "No matching staff" : "No payroll data for this month"}</div>
+                  {filtered && (
+                    <Button type="button" variant="link" onClick={clearFilters}>Clear filters</Button>
+                  )}
                 </TableCell>
               </TableRow>
-            ) : (
-              filteredData.map((row) => {
-                const isPaid = row.status === "paid";
-                const adj = adjustments[row._id];
-                const payment = paymentFor(row);
-                const hasAdjustment = payment &&
-                  (payment.bonus > 0 || payment.deduction > 0 || adj?.baseAmount !== undefined && adj.baseAmount !== row.payableSalary);
-                const finalAmount = isPaid ? row.paidAmount : payment?.amount;
-                const isProcessing = processingId === row._id;
+            )}
+            {filteredData.map((row) => {
+              const name = row.name || row.staffId;
+              const paid = row.status === "paid";
+              const selected = showSelection && selectedStaffIds.includes(row._id);
+              const expanded = expandedStaffId === row._id;
+              const detailsId = `${detailsPrefix}-${row._id}`;
+              const payment = paymentFor(row);
+              const finalAmount = paid ? row.paidAmount : payment?.amount;
+              const isProcessing = processingId === row._id;
+              const shift = row.calendar?.find((day) => day.shiftStart && day.shiftEnd);
+              const details = [
+                {
+                  label: "Attendance",
+                  content: (
+                    <>
+                      <div>{row.present} of {row.workDays} present</div>
+                      <div className="text-muted-foreground">{row.absent} absent</div>
+                    </>
+                  ),
+                },
+                {
+                  label: "Late arrivals",
+                  content: (
+                    <>
+                      <div>{row.late} {row.late === 1 ? "day" : "days"}</div>
+                      <div className="text-muted-foreground">{formatPayrollLateTime(row.lateMinutes)}</div>
+                      {row.lateDaysWithoutMinutes > 0 && (
+                        <div className="text-muted-foreground">
+                          Minutes missing for {row.lateDaysWithoutMinutes} {row.lateDaysWithoutMinutes === 1 ? "day" : "days"}
+                        </div>
+                      )}
+                    </>
+                  ),
+                },
+                {
+                  label: "Automatic deduction",
+                  content: (
+                    <>
+                      <div>{formatTaka(row.deductionAmount)}</div>
+                      <div className="text-muted-foreground">
+                        {row.deductionDays} {row.deductionDays === 1 ? "day" : "days"}
+                      </div>
+                    </>
+                  ),
+                },
+              ];
+              const staffInfo = (
+                <span className="block min-w-0 text-left">
+                  <span className="block break-words font-medium">{name}</span>
+                  <span className="block break-words text-xs text-muted-foreground">
+                    {[row.staffId, row.designation].filter(Boolean).join(" · ")}
+                  </span>
+                  {shift && <span className="hidden text-xs text-muted-foreground @min-[860px]:block">{shift.shiftStart}–{shift.shiftEnd}</span>}
+                </span>
+              );
 
-                return (
-                  <TableRow
-                    key={row._id}
-                    className={cn(
-                      "transition-colors hover:bg-muted/20",
-                      selectedStaffIds.includes(row._id) ? "bg-muted/30" : "",
-                    )}
-                  >
-                    {isSelectMode && (
-                      <TableCell>
+              return (
+                <Fragment key={row._id}>
+                  <TableRow data-state={selected ? "selected" : undefined} className="align-top">
+                    {showSelection && (
+                      <TableCell className="pl-3">
                         <Checkbox
-                          checked={selectedStaffIds.includes(row._id)}
+                          checked={selected}
                           onCheckedChange={() => toggleSelect(row._id)}
-                          disabled={isPaid || isLocked}
+                          aria-label={`Select ${name}`}
+                          disabled={paid || isBulkPaying}
                         />
                       </TableCell>
                     )}
-                    <TableCell>
-                      <div className="flex flex-col">
-                        <span className="font-medium">{row.name}</span>
-                        <span className="text-xs text-muted-foreground mt-0.5">
-                          Shift: {row.calendar?.find(c => c.shiftStart && c.shiftEnd) 
-                                   ? `${row.calendar.find(c => c.shiftStart && c.shiftEnd)!.shiftStart} - ${row.calendar.find(c => c.shiftStart && c.shiftEnd)!.shiftEnd}`
-                                   : "No Shift Assigned"}
-                        </span>
+                    <TableCell className="px-3 py-3 whitespace-normal">
+                      <div className="hidden @min-[860px]:block">{staffInfo}</div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        aria-label={`${expanded ? "Hide" : "Show"} payroll details for ${name}`}
+                        aria-expanded={expanded}
+                        aria-controls={detailsId}
+                        onClick={() => setExpandedStaffId(expanded ? null : row._id)}
+                        className="h-auto min-h-10 w-full items-start justify-between gap-1 p-0 font-normal whitespace-normal hover:bg-transparent has-[>svg]:px-0 @min-[860px]:hidden"
+                      >
+                        {staffInfo}
+                        <ChevronDown aria-hidden className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground", expanded && "rotate-180")} />
+                      </Button>
+                    </TableCell>
+                    {details.map(({ label, content }) => (
+                      <TableCell
+                        key={label}
+                        className={cn(fullTableColumn, "py-3 align-top tabular-nums whitespace-normal", label === "Automatic deduction" && "text-right")}
+                      >
+                        {content}
+                      </TableCell>
+                    ))}
+                    <TableCell className="py-3 text-right align-top whitespace-normal">
+                      <div className="break-words font-semibold tabular-nums">{formatTaka(finalAmount)}</div>
+                      <Badge
+                        variant={paid ? "secondary" : "outline"}
+                        className={cn("mt-1", paid && "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300")}
+                      >
+                        {paid ? "Paid" : "Pending"}
+                      </Badge>
+                      <div className="mt-1 hidden text-xs tabular-nums text-muted-foreground @min-[860px]:block">
+                        {formatTaka(row.salary)} salary · {formatTaka(row.perDaySalary)}/day
                       </div>
-                    </TableCell>
-                    <TableCell className="text-center">
-                      {row.workDays}
-                    </TableCell>
-                    <TableCell className="text-center text-green-600 font-medium">
-                      {row.present}
-                    </TableCell>
-                    <TableCell className="text-center text-red-600 font-medium">
-                      {row.absent}
-                    </TableCell>
-                    <TableCell className="text-center tabular-nums">
-                      <div>{row.late} {row.late === 1 ? "day" : "days"}</div>
-                      <div className="text-sm text-muted-foreground">{formatPayrollLateTime(row.lateMinutes)}</div>
-                      {row.lateDaysWithoutMinutes > 0 && (
-                        <div className="text-sm text-muted-foreground">
-                          Minutes missing for {row.lateDaysWithoutMinutes}
+                      {!paid && payment && (payment.bonus > 0 || payment.deduction > 0) && (
+                        <div className="mt-1 text-xs tabular-nums text-muted-foreground" aria-label="Manual adjustments">
+                          {payment.bonus > 0 && <span className="block">+{formatTaka(payment.bonus)} bonus</span>}
+                          {payment.deduction > 0 && <span className="block">−{formatTaka(payment.deduction)} manual</span>}
                         </div>
                       )}
+                      {!paid && !payment && <div className="mt-1 text-xs text-destructive">Review adjustment</div>}
                     </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      {row.perDaySalary}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      <div>{row.deductionDays} {row.deductionDays === 1 ? "day" : "days"}</div>
-                      <div className="text-sm text-muted-foreground">৳ {row.deductionAmount.toLocaleString()}</div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex flex-col items-end">
-                        <span
-                          className={cn(
-                            "font-bold font-mono",
-                            hasAdjustment ? "text-blue-600" : "",
+                    <TableCell className="py-2 pr-2 text-right align-top @min-[860px]:pr-3">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button type="button" variant="ghost" size="icon" aria-label={`Actions for ${name}`} disabled={isProcessing}>
+                            {isProcessing ? <Loader2 className="animate-spin" /> : <MoreHorizontal />}
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="min-w-44">
+                          {canChangePayroll && !paid && (
+                            <DropdownMenuItem onSelect={() => setEditParams({
+                              open: true, staffId: row._id, staffName: name, mode: "pay",
+                            })}>
+                              <Banknote />
+                              Review payment
+                            </DropdownMenuItem>
                           )}
-                        >
-                          {finalAmount ?? "—"}
-                        </span>
-                        {hasAdjustment && payment && !isPaid && (
-                          <span className="text-[10px] text-blue-500 font-mono">
-                            {payment.bonus > 0 && `+${payment.bonus}`}
-                            {payment.deduction > 0 && ` -${payment.deduction}`}
-                          </span>
-                        )}
-                        <span className="text-[10px] text-muted-foreground">
-                          / {row.salary}
-                        </span>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-center">
-                      <TooltipProvider delayDuration={200}>
-                        <div className="flex justify-center items-center gap-1">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-8 w-8 p-0 hover:bg-muted"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setCalendarStaff({
-                                    id: row._id,
-                                    name: row.name,
-                                  });
-                                }}
-                              >
-                                <CalendarDays className="h-4 w-4 text-muted-foreground" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>View Calendar</TooltipContent>
-                          </Tooltip>
-
-                          {!isPaid && !isLocked && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-8 w-8 p-0 text-muted-foreground hover:text-blue-600 hover:bg-blue-50"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setEditParams({
-                                      open: true,
-                                      staffId: row._id,
-                                      staffName: row.name,
-                                      mode: "pay",
-                                    });
-                                  }}
-                                >
-                                  <Pencil className="h-4 w-4" />
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>Adjust Salary</TooltipContent>
-                            </Tooltip>
-                          )}
-
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-8 w-8 p-0 hover:bg-red-50 hover:text-red-600 text-muted-foreground"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setGraceParams({
-                                    open: true,
-                                    staffId: row._id,
-                                    staffName: row.name,
-                                  });
-                                }}
-                                disabled={isPaid || isLocked}
-                              >
-                                <Ban className="h-4 w-4" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>Provide Grace</TooltipContent>
-                          </Tooltip>
-
-                          {isPaid ? (
-                            <div className="flex items-center ml-1">
-                              <Badge
-                                variant="outline"
-                                className="h-6 px-1.5 text-[10px] gap-1 border-green-200 bg-green-50 text-green-700 font-semibold"
-                              >
-                                Paid
-                              </Badge>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-8 w-8 p-0 text-muted-foreground hover:text-red-600 hover:bg-red-50 ml-1"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleUndoPayment(row);
-                                    }}
-                                    disabled={isProcessing || isLocked}
-                                  >
-                                    {isProcessing ? (
-                                      <Loader2 className="h-4 w-4 animate-spin" />
-                                    ) : (
-                                      <RefreshCcw className="h-4 w-4" />
-                                    )}
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Undo Payment</TooltipContent>
-                              </Tooltip>
-                            </div>
+                          <DropdownMenuItem
+                            disabled={!row.calendar?.length}
+                            onSelect={() => setCalendarStaff({ id: row._id, name })}
+                          >
+                            <CalendarDays />
+                            Attendance calendar
+                          </DropdownMenuItem>
+                          {canChangePayroll && (paid ? (
+                            <>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem variant="destructive" onSelect={() => handleUndoPayment(row)}>
+                                <RefreshCcw />
+                                Undo payment
+                              </DropdownMenuItem>
+                            </>
                           ) : (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-8 w-8 p-0 hover:bg-green-50 hover:text-green-600"
-                                  disabled={isLocked}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setEditParams({
-                                      open: true,
-                                      staffId: row._id,
-                                      staffName: row.name,
-                                      mode: "pay",
-                                    });
-                                  }}
-                                >
-                                  <Banknote className="h-4 w-4 text-green-600" />
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>Proceed to Pay</TooltipContent>
-                            </Tooltip>
-                          )}
-                        </div>
-                      </TooltipProvider>
+                            <DropdownMenuItem onSelect={() => setGraceParams({ open: true, staffId: row._id, staffName: name })}>
+                              <CalendarDays />
+                              Provide attendance grace
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </TableCell>
                   </TableRow>
-                );
-              })
-            )}
+                  <TableRow
+                    id={detailsId}
+                    className={cn("bg-muted/30 hover:bg-muted/30 @min-[860px]:hidden", !expanded && "hidden")}
+                  >
+                    <TableCell colSpan={showSelection ? 4 : 3} className="px-4 py-3 whitespace-normal">
+                      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm tabular-nums">
+                        {details.map(({ label, content }) => (
+                          <div key={label} className="min-w-0">
+                            <dt className="text-muted-foreground">{label}</dt>
+                            <dd>{content}</dd>
+                          </div>
+                        ))}
+                        <div>
+                          <dt className="text-muted-foreground">Salary</dt>
+                          <dd>{formatTaka(row.salary)}</dd>
+                          <dd className="text-muted-foreground">{formatTaka(row.perDaySalary)}/day</dd>
+                        </div>
+                        {shift && (
+                          <div>
+                            <dt className="text-muted-foreground">Shift</dt>
+                            <dd>{shift.shiftStart}–{shift.shiftEnd}</dd>
+                          </div>
+                        )}
+                      </dl>
+                    </TableCell>
+                  </TableRow>
+                </Fragment>
+              );
+            })}
           </TableBody>
         </Table>
       </div>
 
       <GraceDialog
-        open={graceParams.open}
+        open={canChangePayroll && graceParams.open}
         onOpenChange={(open) => setGraceParams((p) => ({ ...p, open }))}
         staffId={graceParams.staffId}
         staffName={graceParams.staffName}
@@ -518,7 +498,7 @@ export default function PayrollTable({
         branchId={branchId}
       />
 
-      {editParams && editedStaff && (
+      {canChangePayroll && editParams && editedStaff && (
         <EditSalaryDialog
           open={editParams.open}
           onOpenChange={(open) => !open && setEditParams(null)}
@@ -538,7 +518,7 @@ export default function PayrollTable({
       )}
 
       <BulkReviewDialog
-        open={bulkReviewOpen}
+        open={showSelection && bulkReviewOpen}
         onOpenChange={setBulkReviewOpen}
         payments={bulkReviewOpen ? selectedPayments.map(({ staff, payment, adjustment }) => ({
           staffName: staff.name || staff.staffId,
@@ -566,6 +546,7 @@ export default function PayrollTable({
           calendar={liveCalendar}
           month={month}
           branchId={branchId}
+          readOnly={!canChangePayroll}
         />
       )}
     </div>

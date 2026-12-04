@@ -42,6 +42,7 @@ interface AttendanceCalendarProps {
   calendar: ICalendarDay[];
   month: string; // YYYY-MM
   branchId?: string;
+  readOnly?: boolean;
 }
 
 const STATUS_CONFIG: Record<
@@ -136,6 +137,7 @@ export default function AttendanceCalendar({
   calendar,
   month,
   branchId,
+  readOnly = false,
 }: AttendanceCalendarProps) {
   const [setAttendance] = useSetAttendanceMutation();
   const [loadingDates, setLoadingDates] = useState<Set<string>>(new Set());
@@ -150,6 +152,7 @@ export default function AttendanceCalendar({
   }, [month]);
 
   const handleStatusChange = async (date: string, status: string) => {
+    if (readOnly) return;
     setLoadingDates((prev) => new Set(prev).add(date));
     try {
       await setAttendance({
@@ -172,10 +175,6 @@ export default function AttendanceCalendar({
         return next;
       });
     }
-  };
-
-  const isEditable = (day: ICalendarDay) => {
-    return !["future", "unemployed"].includes(day.status);
   };
 
   return (
@@ -215,13 +214,13 @@ export default function AttendanceCalendar({
             {calendar.map((day) => {
               const dayNum = parseInt(day.date.split("-")[2]!, 10);
               const config = STATUS_CONFIG[day.status] || STATUS_CONFIG.future!;
-              const editable = isEditable(day);
+              const hasDetails = !["future", "unemployed"].includes(day.status);
               const isLoading = loadingDates.has(day.date);
               const lateLabel = day.lateMinutes === null ? "Late minutes not recorded"
                 : day.lateMinutes !== undefined ? `${day.lateMinutes} min late` : "";
               const dayLabel = [`${day.date}: ${config.label}`, lateLabel].filter(Boolean).join(" · ");
 
-              if (!editable) {
+              if (!hasDetails) {
                 return (
                   <div
                     key={day.date}
@@ -248,6 +247,7 @@ export default function AttendanceCalendar({
                         config.bg,
                         config.text,
                       )}
+                      aria-label={dayLabel}
                       title={dayLabel}
                       disabled={isLoading}
                     >
@@ -303,23 +303,26 @@ export default function AttendanceCalendar({
                       </div>
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator />
-                    {/* Status options */}
-                    {STATUS_OPTIONS.map((opt) => (
-                      <DropdownMenuItem
-                        key={opt.value}
-                        className={cn(
-                          "gap-2 cursor-pointer",
-                          day.status === opt.value && "bg-muted font-semibold",
-                        )}
-                        onClick={() => handleStatusChange(day.date, opt.value)}
-                      >
-                        {opt.icon}
-                        {opt.label}
-                        {day.status === opt.value && (
-                          <Check className="h-3 w-3 ml-auto text-primary" />
-                        )}
-                      </DropdownMenuItem>
-                    ))}
+                    {readOnly ? (
+                      <DropdownMenuItem>Close details</DropdownMenuItem>
+                    ) : (
+                      STATUS_OPTIONS.map((opt) => (
+                        <DropdownMenuItem
+                          key={opt.value}
+                          className={cn(
+                            "gap-2 cursor-pointer",
+                            day.status === opt.value && "bg-muted font-semibold",
+                          )}
+                          onSelect={() => handleStatusChange(day.date, opt.value)}
+                        >
+                          {opt.icon}
+                          {opt.label}
+                          {day.status === opt.value && (
+                            <Check className="h-3 w-3 ml-auto text-primary" />
+                          )}
+                        </DropdownMenuItem>
+                      ))
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               );
