@@ -15,6 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { Loader2, Mail } from "lucide-react";
 import { IOrder, OrderStatus } from "@/types/order.type";
 import { useGetClientEmailsQuery } from "@/redux/features/client/clientApi";
+import { WorkflowLoadError } from "@/components/shared/workflow-load-error";
 import { MultiSelect } from "@/components/ui/multi-select";
 
 interface EmailDialogProps {
@@ -56,7 +57,7 @@ export const EmailDialog: React.FC<EmailDialogProps> = ({
     const [prevOrderAndStatus, setPrevOrderAndStatus] = useState<{ id: string; status: OrderStatus } | null>(null);
 
     const clientId = order?.clientId?._id;
-    const { data: emailsData, isLoading: isLoadingEmails } = useGetClientEmailsQuery(clientId!, {
+    const { data: emailsData, isLoading: isLoadingEmails, isError: emailsFailed, refetch: reloadEmails } = useGetClientEmailsQuery(clientId!, {
         skip: !clientId || !open,
     });
 
@@ -121,10 +122,10 @@ export const EmailDialog: React.FC<EmailDialogProps> = ({
                                 <Label htmlFor="send-email-switch" className="font-semibold text-sm cursor-pointer">
                                     Send Email Notification
                                 </Label>
-                                <p className="text-xs text-muted-foreground mt-0.5">
+                                <p lang="bn" className="text-xs text-muted-foreground mt-0.5">
                                     {sendEmail
-                                        ? "An email update will be sent to the selected recipient(s)."
-                                        : "Email notification disabled. Only order status will be updated."}
+                                        ? "নির্বাচিত প্রাপকদের কাছে ইমেইল পাঠানো হবে।"
+                                        : "ইমেইল বন্ধ আছে। শুধু অর্ডারের স্ট্যাটাস বদলাবে।"}
                                 </p>
                             </div>
                         </div>
@@ -145,6 +146,8 @@ export const EmailDialog: React.FC<EmailDialogProps> = ({
                                         <Loader2 className="h-4 w-4 animate-spin text-muted-foreground mr-2" />
                                         <span className="text-xs text-muted-foreground">Loading contact list...</span>
                                     </div>
+                                ) : emailsFailed && !emailsData ? (
+                                    <WorkflowLoadError message="প্রাপকদের ইমেইল তালিকা লোড করা যায়নি।" retry={() => void reloadEmails()} />
                                 ) : (
                                     <MultiSelect
                                         options={emailOptions}
@@ -154,8 +157,8 @@ export const EmailDialog: React.FC<EmailDialogProps> = ({
                                         className="w-full"
                                     />
                                 )}
-                                <p className="text-[10px] text-muted-foreground">
-                                    Selecting multiple emails will send the update to all chosen recipients.
+                                <p lang="bn" className="text-[10px] text-muted-foreground">
+                                    একাধিক ইমেইল বেছে নিলে সবাই আপডেট পাবেন।
                                 </p>
                             </div>
 

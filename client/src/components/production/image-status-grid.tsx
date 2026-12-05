@@ -132,7 +132,7 @@ export function ImageStatusGrid(_props: { isAdmin?: boolean }) {
                 <TableRow>
                   <TableCell colSpan={6} className="h-48 text-center">
                     <Button variant="outline" onClick={() => refetch()}>
-                      We could not load the orders. Check your connection and tap to try again
+                      অর্ডারের তালিকা লোড করা যায়নি। ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন।
                     </Button>
                   </TableCell>
                 </TableRow>

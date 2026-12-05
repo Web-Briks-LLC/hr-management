@@ -922,11 +922,11 @@ export default function TransactionsClient() {
                                                 {/* 4. Direction flow badge */}
                                                 <TableCell className="border-r text-center">
                                                     {isInflow ? (
-                                                        <Badge variant="outline" className="bg-emerald-500/10 text-emerald-600 border-emerald-500/20 font-bold text-[10px] py-0.5 px-2 shadow-none">
+                                                        <Badge variant="success" className="font-bold text-[10px] py-0.5 px-2 shadow-none">
                                                             INFLOW
                                                         </Badge>
                                                     ) : (
-                                                        <Badge variant="outline" className="bg-rose-500/10 text-rose-600 border-rose-500/20 font-bold text-[10px] py-0.5 px-2 shadow-none">
+                                                        <Badge variant="danger" className="font-bold text-[10px] py-0.5 px-2 shadow-none">
                                                             OUTFLOW
                                                         </Badge>
                                                     )}

@@ -428,6 +428,7 @@ export interface IOrderImageStatusResponse {
         orderName: string;
         deadline: string;
         imageQuantity: number;
+        imageRegistryLocked?: boolean;
         requiredSteps: {
             stepId?: string;
             name: string;

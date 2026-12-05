@@ -1,12 +1,19 @@
 import { cn } from "@/lib/utils";
 import Main from "@/components/providers/main";
 import { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { Hind_Siliguri, Inter } from "next/font/google";
 import "./globals.css";
 
 const fontSans = Inter({
     subsets: ["latin"],
-    variable: "--font-sans",
+    variable: "--font-inter",
+});
+
+const fontBangla = Hind_Siliguri({
+    subsets: ["bengali"],
+    weight: ["400", "500", "600", "700"],
+    variable: "--font-bangla",
+    display: "swap",
 });
 
 export const metadata: Metadata = {
@@ -26,6 +33,7 @@ export default function RootLayout({
                     "font-sans",
                     "antialiased",
                     fontSans.variable,
+                    fontBangla.variable,
                 )}
             >
                 <Main>{children}</Main>

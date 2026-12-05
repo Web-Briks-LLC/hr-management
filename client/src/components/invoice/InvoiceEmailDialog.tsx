@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { MultiSelect } from "@/components/ui/multi-select";
+import { WorkflowLoadError } from "@/components/shared/workflow-load-error";
 import { useGetClientEmailsQuery } from "@/redux/features/client/clientApi";
 import { ClientEmail } from "@/types/client.type";
 
@@ -48,7 +49,7 @@ export function InvoiceEmailDialog({
         setSeededFor(null);
     }
 
-    const { data: clientEmails, isLoading: isLoadingEmails } = useGetClientEmailsQuery(clientId, {
+    const { data: clientEmails, isLoading: isLoadingEmails, isError: emailsFailed, refetch: reloadEmails } = useGetClientEmailsQuery(clientId, {
         skip: !clientId || !isOpen,
     });
 
@@ -96,6 +97,8 @@ export function InvoiceEmailDialog({
                                 <Loader className="h-4 w-4 animate-spin text-muted-foreground mr-2" />
                                 <span className="text-xs text-muted-foreground">Loading email list...</span>
                             </div>
+                        ) : emailsFailed && !clientEmails ? (
+                            <WorkflowLoadError message="প্রাপকদের ইমেইল তালিকা লোড করা যায়নি।" retry={() => void reloadEmails()} />
                         ) : (
                             <MultiSelect
                                 options={emailOptions}

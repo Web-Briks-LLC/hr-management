@@ -23,6 +23,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
+import { getBanglaWorkflowError } from '@/lib/order-production-errors';
 import {
     Card,
     CardContent,
@@ -134,37 +135,39 @@ export default function ProductionOrderPage({
             (status === 'all' || i.status === status) &&
             i.imageName.toLowerCase().includes(search.toLowerCase()),
     );
-    const reviewable = filtered.filter(
-        (i) => !i.currentSessionId && i.status === 'pending_qc',
-    );
-    const canApprove =
-        !!selected.length &&
-        selected.every((name) =>
-            images.some(
-                (i) =>
-                    i.imageName === name &&
-                    i.status === 'pending_qc' &&
-                    !i.currentSessionId,
-            ),
+    const canSelect = access.canApproveQC || access.canReviseQC;
+    const canSelectImage = (image: (typeof images)[number]) =>
+        !image.currentSessionId && (
+            (image.status === 'pending_qc' && canSelect) ||
+            (image.status === 'completed' && access.canReviseQC)
         );
-    const canRevise =
-        !!selected.length &&
-        selected.every((name) =>
-            images.some(
-                (i) =>
-                    i.imageName === name &&
-                    ['pending_qc', 'completed'].includes(i.status) &&
-                    !i.currentSessionId,
-            ),
-        );
+    const selectable = filtered.filter(canSelectImage);
+    const pending = selectable.filter((image) => image.status === 'pending_qc');
+    const allSelected = selectable.length > 0 && selectable.every((image) => selected.includes(image.imageName));
+    const someSelected = selectable.some((image) => selected.includes(image.imageName));
+    const toggleAll = () => setSelected(allSelected ? [] : selectable.map((image) => image.imageName));
+    const byName = new Map(images.map((image) => [image.imageName, image]));
+    const canRevise = access.canReviseQC && selected.length > 0 && selected.every((name) => {
+        const image = byName.get(name);
+        return !!image && canSelectImage(image);
+    });
+    const canApprove = access.canApproveQC && selected.length > 0 && selected.every((name) => {
+        const image = byName.get(name);
+        return image?.status === 'pending_qc' && !image.currentSessionId;
+    });
     const busy = approval.isLoading || revision.isLoading;
+    const focusQc = searchParams.get('focus') === 'qc';
+    const focusStatus = searchParams.get('status') || 'pending_qc';
+    const orderLoaded = !!order;
     useEffect(() => {
-        if (!query.data || searchParams.get('focus') !== 'qc') return;
-        window.requestAnimationFrame(() => {
-            setStatus(searchParams.get('status') || 'pending_qc');
+        if (!orderLoaded || !focusQc) return;
+        const frame = window.requestAnimationFrame(() => {
+            setStatus(focusStatus);
+            setSelected([]);
             document.getElementById('qc-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
-    }, [query.data, searchParams]);
+        return () => window.cancelAnimationFrame(frame);
+    }, [orderLoaded, focusQc, focusStatus]);
     useEffect(() => {
         if (!socket) return;
         const update = () => refetchOrderImages();
@@ -180,23 +183,21 @@ export default function ProductionOrderPage({
         setSelected([]);
     };
     const confirm = async () => {
+        if (busy || !dialog || (dialog === 'approve' ? !canApprove : !canRevise || !note.trim())) return;
         setError('');
         try {
-            const result =
-                dialog === 'approve'
-                    ? await approve({ orderId, imageNames: selected }).unwrap()
-                    : await revise({
-                          orderId,
-                          imageNames: selected,
-                          instruction: note,
-                      }).unwrap();
-            toast.success(result.message || 'Review saved');
+            if (dialog === 'approve') {
+                await approve({ orderId, imageNames: selected }).unwrap();
+                toast.success(`${selected.length.toLocaleString('bn-BD')}টি ছবি অনুমোদন করা হয়েছে।`);
+            } else {
+                await revise({ orderId, imageNames: selected, instruction: note }).unwrap();
+                toast.success(`${selected.length.toLocaleString('bn-BD')}টি ছবি সংশোধনের জন্য ফেরত পাঠানো হয়েছে।`);
+            }
             setSelected([]);
             setDialog(null);
         } catch (e) {
             setError(
-                (e as { data?: { message?: string } }).data?.message ||
-                    'We could not save your review. Refresh the page and try again.',
+                getBanglaWorkflowError(e, 'রিভিউ সেভ করা যায়নি। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।'),
             );
         }
     };
@@ -217,17 +218,16 @@ export default function ProductionOrderPage({
                         All production orders
                     </Link>
                 </Button>
-                <Alert variant="destructive">
-                    <AlertTitle>We could not load this order</AlertTitle>
+                <Alert variant="destructive" lang="bn">
+                    <AlertTitle>অর্ডারটি লোড করা যায়নি</AlertTitle>
                     <AlertDescription>
-                        This is usually a connection problem, or the order may
-                        have been removed.
+                        ইন্টারনেট সংযোগ দেখে আবার চেষ্টা করুন। অর্ডারটি সরিয়েও ফেলা হয়ে থাকতে পারে।
                         <Button
                             className="mt-3"
                             variant="outline"
                             onClick={() => query.refetch()}
                         >
-                            Try again
+                            আবার চেষ্টা করুন
                         </Button>
                     </AlertDescription>
                 </Alert>
@@ -400,7 +400,8 @@ export default function ProductionOrderPage({
                 </TabsList>
                 <TabsContent value="images" className="mt-5 space-y-4">
                     <Card id="qc-review" className="border-border/60 scroll-mt-6">
-                        <CardContent className="space-y-4 p-4">
+                        <CardContent className="space-y-3 p-4">
+                            <h2 className="text-sm font-semibold" lang="bn">কোয়ালিটি চেকের ছবি</h2>
                             <div className="flex flex-col gap-3 sm:flex-row">
                                 <div className="relative flex-1">
                                     <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -445,33 +446,28 @@ export default function ProductionOrderPage({
                                     </SelectContent>
                                 </Select>
                             </div>
-                            {(access.canApproveQC || access.canReviseQC) && (
-                                <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-3">
+                            {canSelect && (
+                                <div lang="bn" className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-3">
                                     <Badge variant="secondary">
-                                        {selected.length} selected
+                                        {selected.length.toLocaleString('bn-BD')}টি নির্বাচিত
                                     </Badge>
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        disabled={!reviewable.length}
-                                        onClick={() =>
-                                            setSelected(
-                                                reviewable.map(
-                                                    (i) => i.imageName,
-                                                ),
-                                            )
-                                        }
-                                    >
-                                        Select all pending QC
+                                    <Button variant="outline" size="sm" disabled={!selectable.length || busy} onClick={toggleAll}>
+                                        {allSelected ? 'সব নির্বাচন সরান' : 'সব বেছে নিন'}
                                     </Button>
+                                    {access.canApproveQC && pending.length > 0 && pending.length < selectable.length && (
+                                        <Button variant="ghost" size="sm" disabled={busy} onClick={() => setSelected(pending.map((image) => image.imageName))}>
+                                            শুধু অপেক্ষমাণ ছবি বেছে নিন
+                                        </Button>
+                                    )}
                                     <div className="ml-auto flex flex-wrap items-center gap-2">
-                                        {!!selected.length && (
+                                        {someSelected && !allSelected && (
                                             <Button
                                                 size="sm"
                                                 variant="ghost"
+                                                disabled={busy}
                                                 onClick={() => setSelected([])}
                                             >
-                                                Clear
+                                                নির্বাচন সরান
                                             </Button>
                                         )}
                                         <Button
@@ -485,7 +481,7 @@ export default function ProductionOrderPage({
                                             }}
                                         >
                                             <RotateCcw className="size-4" />
-                                            Return for revision
+                                            সংশোধনের জন্য পাঠান
                                         </Button>
                                         <Button
                                             size="sm"
@@ -496,19 +492,14 @@ export default function ProductionOrderPage({
                                             }}
                                         >
                                             <CheckCircle2 className="size-4" />
-                                            Approve
+                                            অনুমোদন করুন
                                         </Button>
                                     </div>
                                     {!!selected.length &&
                                         !canApprove &&
                                         canRevise && (
-                                            <p className="w-full text-xs text-muted-foreground">
-                                                Approve is only available for
-                                                images that are waiting for
-                                                review. Your selection includes
-                                                already-approved images, so you
-                                                can only return them for
-                                                revision.
+                                            <p className="w-full text-xs leading-relaxed text-muted-foreground">
+                                                অনুমোদন করতে শুধু অপেক্ষমাণ ছবি বেছে নিন। আগেই অনুমোদিত ছবি সংশোধনের জন্য ফেরত পাঠানো যাবে।
                                             </p>
                                         )}
                                 </div>
@@ -520,8 +511,15 @@ export default function ProductionOrderPage({
                             <Table>
                                 <TableHeader>
                                     <TableRow>
-                                        {access.canDoQC && (
-                                            <TableHead className="w-10" />
+                                        {canSelect && (
+                                            <TableHead className="w-12">
+                                                <Checkbox
+                                                    aria-label="ফিল্টারে থাকা সব যোগ্য ছবি বেছে নিন"
+                                                    checked={allSelected ? true : someSelected ? 'indeterminate' : false}
+                                                    disabled={!selectable.length || busy}
+                                                    onCheckedChange={toggleAll}
+                                                />
+                                            </TableHead>
                                         )}
                                         <TableHead>Image</TableHead>
                                         <TableHead>Status</TableHead>
@@ -547,19 +545,11 @@ export default function ProductionOrderPage({
                                                 key={image._id}
                                                 className="transition-colors hover:bg-muted/20"
                                             >
-                                                {access.canDoQC && (
+                                                {canSelect && (
                                                     <TableCell>
                                                         <Checkbox
-                                                            aria-label={`Select ${image.imageName}`}
-                                                            disabled={
-                                                                !!image.currentSessionId ||
-                                                                ![
-                                                                    'pending_qc',
-                                                                    'completed',
-                                                                ].includes(
-                                                                    image.status,
-                                                                )
-                                                            }
+                                                            aria-label={`${image.imageName} বেছে নিন`}
+                                                            disabled={busy || !canSelectImage(image)}
                                                             checked={selected.includes(
                                                                 image.imageName,
                                                             )}
@@ -700,7 +690,7 @@ export default function ProductionOrderPage({
                                     {!filtered.length && (
                                         <TableRow>
                                             <TableCell
-                                                colSpan={access.canDoQC ? 6 : 5}
+                                                colSpan={canSelect ? 6 : 5}
                                                 className="h-40 text-center text-muted-foreground"
                                             >
                                                 {images.length
@@ -756,8 +746,8 @@ export default function ProductionOrderPage({
                         </div>
                     )}
                     {error && (
-                        <Alert variant="destructive">
-                            <AlertTitle>Review was not saved</AlertTitle>
+                        <Alert variant="destructive" lang="bn">
+                            <AlertTitle>রিভিউ সেভ হয়নি</AlertTitle>
                             <AlertDescription>{error}</AlertDescription>
                         </Alert>
                     )}

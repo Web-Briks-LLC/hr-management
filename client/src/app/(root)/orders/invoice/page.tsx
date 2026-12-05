@@ -62,6 +62,8 @@ import { toast } from "sonner";
 import { InvoiceEmailDialog } from "@/components/invoice/InvoiceEmailDialog";
 import { MONTH_OPTIONS, ORDER_STATUS_COLORS } from "@/lib/constants";
 import { cn } from "@/lib/utils";
+import { getBanglaWorkflowError } from "@/lib/order-production-errors";
+import { WorkflowLoadError } from "@/components/shared/workflow-load-error";
 import { useSession } from "@/lib/auth-client";
 
 // Dynamically import the PDF component to avoid SSR issues
@@ -105,7 +107,7 @@ export default function InvoicePage() {
         useRecordInvoiceMutation();
 
     // Fetch available years from database
-    const { data: yearsData, isLoading: isLoadingYears } =
+    const { data: yearsData, isLoading: isLoadingYears, isError: yearsFailed, refetch: reloadYears } =
         useGetOrderYearsQuery();
     const years = useMemo(
         () => yearsData?.data?.map(String) || [],
@@ -120,7 +122,7 @@ export default function InvoicePage() {
     }, [years, selectedYear]);
 
     // Fetch all orders for selected year/month
-    const { data: allOrdersData, isLoading: isLoadingAllOrders } =
+    const { data: allOrdersData, isLoading: isLoadingAllOrders, isError: invoiceOrdersFailed, refetch: reloadInvoiceOrders } =
         useGetOrdersQuery(
             selectedYear
                 ? {
@@ -298,7 +300,7 @@ export default function InvoicePage() {
             }
         } catch (error) {
             console.error("Failed to generate invoice number:", error);
-            toast.error("Failed to generate secure invoice link");
+            toast.error(getBanglaWorkflowError(error, "ইনভয়েসের নিরাপদ লিংক তৈরি করা যায়নি। আবার চেষ্টা করুন।"));
         }
     };
 
@@ -362,7 +364,7 @@ export default function InvoicePage() {
                     setInvoiceNumber(currentInvoiceNumber);
                     setPaymentToken(currentToken);
                 } else {
-                    throw new Error("Failed to generate invoice number");
+                    throw new Error("ইনভয়েস নম্বর তৈরি করা যায়নি। আবার চেষ্টা করুন।");
                 }
             }
 
@@ -399,23 +401,22 @@ export default function InvoicePage() {
 
             if (result.success !== false) {
                 toast.success(
-                    result.message ||
-                        `Invoice sent successfully to ${emails.length} recipient(s)`,
+                    `${emails.length.toLocaleString("bn-BD")} জনকে ইনভয়েসের ইমেইল পাঠানো হয়েছে।`,
                 );
                 setIsEmailDialogOpen(false);
             } else {
-                throw new Error(result.message || "Failed to send email");
+                throw new Error(result.message || "ইনভয়েসের ইমেইল পাঠানো যায়নি। আবার চেষ্টা করুন।");
             }
         } catch (error) {
             console.error("Error sending email:", error);
-            toast.error((error as Error).message || "Failed to send email");
+            toast.error(getBanglaWorkflowError(error, "ইনভয়েসের ইমেইল পাঠানো যায়নি। আবার চেষ্টা করুন।"));
         }
     };
 
     const handleOpenEmailDialog = () => {
         if (!selectedClient) return;
         if (!selectedClient.emails || selectedClient.emails.length === 0) {
-            toast.error("Client email is missing.");
+            toast.warning("ক্লায়েন্টের ইমেইল ঠিকানা নেই। আগে একটি ইমেইল ঠিকানা যোগ করুন।");
             return;
         }
         setInitialRecipients([selectedClient.emails[0]]);
@@ -590,6 +591,8 @@ export default function InvoicePage() {
                         </Label>
                         {isLoadingYears ? (
                             <Skeleton className="h-9 w-full" />
+                        ) : yearsFailed && !yearsData ? (
+                            <WorkflowLoadError message="অর্ডারের বছরগুলোর তালিকা লোড করা যায়নি।" retry={() => void reloadYears()} />
                         ) : (
                             <Select
                                 value={selectedYear}
@@ -961,6 +964,10 @@ export default function InvoicePage() {
                     </Table>
                 </div>
             </div>
+
+            {invoiceOrdersFailed && !allOrdersData && (
+                <WorkflowLoadError message="ইনভয়েসের জন্য অর্ডারের তালিকা লোড করা যায়নি।" retry={() => void reloadInvoiceOrders()} />
+            )}
 
             <InvoiceEmailDialog
                 isOpen={isEmailDialogOpen}

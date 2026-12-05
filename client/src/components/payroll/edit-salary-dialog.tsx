@@ -8,8 +8,16 @@ import {
     DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+    Collapsible,
+    CollapsibleContent,
+    CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Separator } from "@/components/ui/separator";
 import {
     Select,
     SelectContent,
@@ -28,7 +36,7 @@ import {
     type SalaryAdjustment,
 } from "@/lib/payroll-adjustments";
 import type { IPayrollItem } from "@/types/payroll.type";
-import { Loader2, Save } from "lucide-react";
+import { ChevronDown, Loader2, Pencil } from "lucide-react";
 
 interface EditSalaryDialogProps {
     open: boolean;
@@ -56,19 +64,19 @@ function AdjustmentField({ id, label, input, onChange, salary }: {
     return (
         <div className="grid gap-2">
             <Label htmlFor={id}>{label}</Label>
-            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2">
-                <select
-                    aria-label={`${label} unit`}
-                    className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+            <div className="grid grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] gap-2">
+                <Select
                     value={input.unit}
-                    onChange={(e) => {
-                        const unit = e.target.value === "days" ? "days" : "amount";
-                        onChange({ unit, value: "" });
-                    }}
+                    onValueChange={(value) => onChange({ unit: value === "days" ? "days" : "amount", value: "" })}
                 >
-                    <option value="amount">Amount (৳)</option>
-                    <option value="days">Salary days</option>
-                </select>
+                    <SelectTrigger aria-label={`${label} unit`} className="min-w-0">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        <SelectItem value="amount">Amount (৳)</SelectItem>
+                        <SelectItem value="days">Salary days</SelectItem>
+                    </SelectContent>
+                </Select>
                 <Input
                     id={id}
                     type="number"
@@ -160,120 +168,153 @@ export default function EditSalaryDialog({
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-[425px]">
-                <DialogHeader>
-                    <DialogTitle>
-                        {mode === "edit"
-                            ? "Edit Payment"
-                            : "Review & Process Payment"}
-                    </DialogTitle>
-                    <DialogDescription>
-                        Review and adjust salary for{" "}
-                        <span className="font-semibold">{staffName}</span>.
-                    </DialogDescription>
+            <DialogContent className="max-h-[calc(100dvh-1.5rem)] min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-xl">
+                <DialogHeader className="gap-1.5 border-b px-4 py-4 pr-12 text-left sm:px-6 sm:pr-12">
+                    <DialogTitle>{mode === "edit" ? "Edit payment" : "Review salary payment"}</DialogTitle>
+                    <DialogDescription className="break-words">{staffName}</DialogDescription>
                 </DialogHeader>
-                <div className="grid max-h-[65vh] gap-4 overflow-y-auto px-1 py-2">
-                    <section className="space-y-2 rounded-md border bg-muted/40 p-3" aria-label="Salary calculation">
-                        <dl className="grid gap-2 text-sm">
-                            <div className="flex justify-between gap-3">
-                                <dt>Monthly salary</dt>
-                                <dd className="tabular-nums">৳ {salaryDetails.salary.toLocaleString()}</dd>
-                            </div>
-                            <div className="flex justify-between gap-3">
-                                <dt>Automatic deduction</dt>
-                                <dd className="text-right font-medium tabular-nums">
-                                    {salaryDetails.deductionDays} {salaryDetails.deductionDays === 1 ? "day" : "days"} · ৳ {salaryDetails.deductionAmount.toLocaleString()}
-                                </dd>
-                            </div>
-                            <div className="flex justify-between gap-3">
-                                <dt className="text-muted-foreground">Absent / outside employment</dt>
-                                <dd className="tabular-nums">{salaryDetails.absent} / {salaryDetails.unemployedDays} days</dd>
-                            </div>
-                            {salaryDetails.absent + salaryDetails.unemployedDays > salaryDetails.deductionDays && (
-                                <div className="flex justify-between gap-3 text-muted-foreground">
-                                    <dt>Deduction limit</dt>
-                                    <dd>30 days</dd>
+
+                <ScrollArea type="auto" className="min-h-0">
+                    <div className="grid gap-4 px-4 py-4 sm:px-6">
+                        <Collapsible asChild>
+                            <Card className="gap-0 bg-muted/30 py-0 shadow-none">
+                                <CollapsibleTrigger asChild>
+                                    <Button variant="ghost" className="group h-auto justify-between px-3 py-2.5">
+                                        Salary breakdown
+                                        <ChevronDown aria-hidden="true" className="size-4 transition-transform group-data-[state=open]:rotate-180" />
+                                    </Button>
+                                </CollapsibleTrigger>
+                                <CollapsibleContent>
+                                    <Separator />
+                                    <CardContent className="space-y-2 px-3 py-3">
+                                        <dl className="grid gap-2 text-sm">
+                                            <div className="flex justify-between gap-3">
+                                                <dt>Monthly salary</dt>
+                                                <dd className="tabular-nums">৳ {salaryDetails.salary.toLocaleString()}</dd>
+                                            </div>
+                                            <div className="flex justify-between gap-3">
+                                                <dt>Automatic deduction</dt>
+                                                <dd className="text-right font-medium tabular-nums">
+                                                    {salaryDetails.deductionDays} {salaryDetails.deductionDays === 1 ? "day" : "days"} · ৳ {salaryDetails.deductionAmount.toLocaleString()}
+                                                </dd>
+                                            </div>
+                                            <div className="flex justify-between gap-3">
+                                                <dt className="text-muted-foreground">Absent / outside employment</dt>
+                                                <dd className="tabular-nums">{salaryDetails.absent} / {salaryDetails.unemployedDays} days</dd>
+                                            </div>
+                                            {salaryDetails.absent + salaryDetails.unemployedDays > salaryDetails.deductionDays && (
+                                                <div className="flex justify-between gap-3 text-muted-foreground">
+                                                    <dt>Deduction limit</dt>
+                                                    <dd>30 days</dd>
+                                                </div>
+                                            )}
+                                            <div className="flex justify-between gap-3">
+                                                <dt>Late arrivals</dt>
+                                                <dd className="text-right tabular-nums">
+                                                    {salaryDetails.late} {salaryDetails.late === 1 ? "day" : "days"} · {formatPayrollLateTime(salaryDetails.lateMinutes)}
+                                                </dd>
+                                            </div>
+                                        </dl>
+                                        {salaryDetails.lateDaysWithoutMinutes > 0 && (
+                                            <p className="text-sm text-muted-foreground">
+                                                Late minutes are missing for {salaryDetails.lateDaysWithoutMinutes} {salaryDetails.lateDaysWithoutMinutes === 1 ? "day" : "days"}.
+                                            </p>
+                                        )}
+                                        {salaryDetails.late > 0 && (
+                                            <p className="text-sm text-muted-foreground">Late arrivals do not reduce this payment.</p>
+                                        )}
+                                    </CardContent>
+                                </CollapsibleContent>
+                            </Card>
+                        </Collapsible>
+
+                        <Card className="gap-2 px-3 py-2.5 shadow-none">
+                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                                {isBaseEditable ? (
+                                    <Label htmlFor="base">Base payable (৳)</Label>
+                                ) : (
+                                    <span className="text-sm font-medium">Base payable</span>
+                                )}
+                                <div className="flex items-center gap-2">
+                                    {!isBaseEditable && (
+                                        <span className="font-semibold tabular-nums">
+                                            ৳ {base.toLocaleString()}
+                                        </span>
+                                    )}
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        aria-expanded={isBaseEditable}
+                                        onClick={() => setIsBaseEditable((editable) => !editable)}
+                                    >
+                                        {!isBaseEditable && <Pencil aria-hidden="true" className="size-3.5" />}
+                                        {isBaseEditable ? "Done" : "Edit"}
+                                    </Button>
                                 </div>
-                            )}
-                            <div className="flex justify-between gap-3">
-                                <dt>Late arrivals</dt>
-                                <dd className="text-right tabular-nums">
-                                    {salaryDetails.late} {salaryDetails.late === 1 ? "day" : "days"} · {formatPayrollLateTime(salaryDetails.lateMinutes)}
-                                </dd>
                             </div>
-                        </dl>
-                        {salaryDetails.lateDaysWithoutMinutes > 0 && (
-                            <p className="text-sm text-muted-foreground">
-                                Late minutes are missing for {salaryDetails.lateDaysWithoutMinutes} {salaryDetails.lateDaysWithoutMinutes === 1 ? "day" : "days"}.
-                            </p>
-                        )}
-                        <p className="text-sm text-muted-foreground">Automatic salary deduction for late arrivals is ৳ 0.</p>
-                    </section>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                        <Label htmlFor="base" className="text-right">
-                            Base payable
-                        </Label>
-                        <div className="col-span-3 flex items-center gap-2">
-                            <Input
-                                id="base"
-                                type="number"
-                                value={localBaseAmount}
-                                onChange={(e) =>
-                                    setEditedBase(e.target.value)
-                                }
-                                disabled={!isBaseEditable}
-                                className={!isBaseEditable ? "bg-muted" : ""}
+                            {isBaseEditable && (
+                                <Input
+                                    id="base"
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    inputMode="decimal"
+                                    value={localBaseAmount}
+                                    onChange={(e) => setEditedBase(e.target.value)}
+                                    autoFocus
+                                />
+                            )}
+                        </Card>
+
+                        <div className="grid items-start gap-4 sm:grid-cols-2">
+                            <AdjustmentField
+                                id="bonus"
+                                label="Bonus"
+                                input={bonus}
+                                onChange={setBonus}
+                                salary={salaryDetails.salary}
                             />
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="icon"
-                                className="h-10 w-10 shrink-0"
-                                onClick={() =>
-                                    setIsBaseEditable(!isBaseEditable)
-                                }
-                                title="Edit Base Salary"
-                            >
-                                <svg
-                                    xmlns="http://www.w3.org/2000/svg"
-                                    width="16"
-                                    height="16"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                    className="lucide lucide-pencil"
-                                >
-                                    <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                                    <path d="m15 5 4 4" />
-                                </svg>
-                            </Button>
+                            <AdjustmentField
+                                id="deduction"
+                                label="Manual deduction"
+                                input={deduction}
+                                onChange={setDeduction}
+                                salary={salaryDetails.salary}
+                            />
+                            {(bonus.unit === "days" || deduction.unit === "days") && (
+                                <p className="text-sm text-muted-foreground sm:col-span-2">
+                                    One salary day is monthly salary ÷ 30.
+                                </p>
+                            )}
+                        </div>
+
+                        <div className="grid gap-4 border-t pt-4 sm:grid-cols-2">
+                            <div className="grid gap-2">
+                                <Label htmlFor="method">Payment method</Label>
+                                <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+                                    <SelectTrigger id="method" className="w-full">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="cash">Cash</SelectItem>
+                                        <SelectItem value="bank_transfer">Bank transfer</SelectItem>
+                                        <SelectItem value="mobile_banking">Mobile banking</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            <div className="grid gap-2">
+                                <Label htmlFor="note">Note <span className="text-muted-foreground">(optional)</span></Label>
+                                <Input id="note" value={note} onChange={(e) => setNote(e.target.value)} />
+                            </div>
                         </div>
                     </div>
-                    <AdjustmentField
-                        id="bonus"
-                        label="Bonus"
-                        input={bonus}
-                        onChange={setBonus}
-                        salary={salaryDetails.salary}
-                    />
-                    <AdjustmentField
-                        id="deduction"
-                        label="Manual deduction"
-                        input={deduction}
-                        onChange={setDeduction}
-                        salary={salaryDetails.salary}
-                    />
-                    {(bonus.unit === "days" || deduction.unit === "days") && (
-                        <p className="text-sm text-muted-foreground">
-                            One salary day is monthly salary ÷ 30.
-                        </p>
-                    )}
-                    <div className="flex justify-between gap-3 border-t pt-3 font-bold">
+                </ScrollArea>
+
+                <div className="grid gap-3 border-t bg-muted/30 px-4 py-3 sm:px-6 sm:py-4">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 font-semibold">
                         <span>Total payable</span>
-                        <output id="total" className="text-right tabular-nums">
+                        <output className="text-lg tabular-nums">
                             {payment ? `৳ ${payment.amount.toLocaleString()}` : "—"}
                         </output>
                     </div>
@@ -282,67 +323,25 @@ export default function EditSalaryDialog({
                             Enter valid non-negative amounts. The manual deduction cannot exceed the base payable plus bonus.
                         </p>
                     )}
-                    <div className="grid grid-cols-4 items-center gap-4">
-                        <Label htmlFor="method" className="text-right">
-                            Method
-                        </Label>
-                        <Select
-                            value={paymentMethod}
-                            onValueChange={setPaymentMethod}
-                        >
-                            <SelectTrigger className="col-span-3">
-                                <SelectValue placeholder="Payment Method" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="cash">Cash</SelectItem>
-                                <SelectItem value="bank_transfer">
-                                    Bank Transfer
-                                </SelectItem>
-                                <SelectItem value="mobile_banking">
-                                    Mobile Banking
-                                </SelectItem>
-                            </SelectContent>
-                        </Select>
-                    </div>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                        <Label htmlFor="note" className="text-right">
-                            Note
-                        </Label>
-                        <Input
-                            id="note"
-                            value={note}
-                            onChange={(e) => setNote(e.target.value)}
-                            className="col-span-3"
-                            placeholder="Optional note..."
-                        />
-                    </div>
-                </div>
-                <DialogFooter>
-                    <Button
-                        variant="outline"
-                        onClick={() => onOpenChange(false)}
-                        disabled={isLoading}
-                    >
-                        Cancel
-                    </Button>
-                    {onSave && (
-                        <Button
-                            variant="secondary"
-                            onClick={handleSave}
-                            disabled={isLoading || !payment}
-                            className=""
-                        >
-                            <Save className="h-4 w-4" />
-                            Save
+                    <DialogFooter className="grid grid-cols-2 sm:flex">
+                        <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading}>
+                            Cancel
                         </Button>
-                    )}
-                    <Button onClick={handlePayment} disabled={isLoading || !payment}>
-                        {isLoading && (
-                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        {onSave && (
+                            <Button variant="outline" onClick={handleSave} disabled={isLoading || !payment}>
+                                Save for bulk
+                            </Button>
                         )}
-                        Confirm Payment
-                    </Button>
-                </DialogFooter>
+                        <Button
+                            className={onSave ? "col-span-2" : undefined}
+                            onClick={handlePayment}
+                            disabled={isLoading || !payment}
+                        >
+                            {isLoading && <Loader2 aria-hidden="true" className="size-4 animate-spin" />}
+                            {isLoading ? "Processing…" : "Confirm payment"}
+                        </Button>
+                    </DialogFooter>
+                </div>
             </DialogContent>
         </Dialog>
     );

@@ -100,7 +100,7 @@ export function ProductionActivity({
         <Skeleton className="h-32" />
       ) : isError ? (
         <Button variant="outline" onClick={() => refetch()}>
-          We could not load this order&apos;s history. Tap to try again
+          অর্ডারটির কাজের ইতিহাস লোড করা যায়নি। আবার চেষ্টা করুন।
         </Button>
       ) : !result?.events.length ? (
         <div className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">

@@ -29,12 +29,14 @@ import {
     FileSpreadsheet,
 } from 'lucide-react';
 import { StatCard } from '@/components/dashboard/admin-dashboard/stat-card';
+import { WorkflowLoadError } from '@/components/shared/workflow-load-error';
+
 function ProductionContent() {
     const access = useProductionAccess();
     const router = useRouter();
     const pathname = usePathname();
     const params = useSearchParams();
-    const { data } = useGetSanitizedOrdersQuery(undefined, {
+    const { data, isError: activeOrdersFailed, refetch: reloadActiveOrders } = useGetSanitizedOrdersQuery(undefined, {
         skip: access.isLoading || access.isTelemarketer,
         pollingInterval: 20000,
     });
@@ -65,9 +67,8 @@ function ProductionContent() {
     if (access.isTelemarketer)
         return (
             <Card>
-                <CardContent className="p-6">
-                    Production access is available to the editing team and
-                    supervisors.
+                <CardContent lang="bn" className="p-6">
+                    শুধু এডিটিং টিম ও সুপারভাইজাররা প্রোডাকশন পেজ ব্যবহার করতে পারবেন।
                 </CardContent>
             </Card>
         );
@@ -115,6 +116,9 @@ function ProductionContent() {
                             {orders.length} active orders
                         </Badge>
                     </header>
+                    {activeOrdersFailed && !data && (
+                        <WorkflowLoadError message="সক্রিয় অর্ডারগুলোর তথ্য লোড করা যায়নি।" retry={() => void reloadActiveOrders()} />
+                    )}
                     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                         <StatCard
                             title="Being edited"
@@ -169,10 +173,11 @@ function ProductionContent() {
                             <StaffPerformanceAnalytics />
                         </TabsContent>
                         <TabsContent value="analytics">
-                            <ProductionStatsView
-                                stats={stats.data?.data}
-                                isLoading={stats.isLoading}
-                            />
+                            {stats.isError && !stats.data ? (
+                                <WorkflowLoadError message="প্রোডাকশনের পরিসংখ্যান লোড করা যায়নি।" retry={() => void stats.refetch()} />
+                            ) : (
+                                <ProductionStatsView stats={stats.data?.data} isLoading={stats.isLoading} />
+                            )}
                         </TabsContent>
                     </>
                 )}

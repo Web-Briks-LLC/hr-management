@@ -51,19 +51,19 @@ export function OrderProgressTable({
     switch (priority) {
       case "urgent":
         return (
-          <Badge className="bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20 text-[10px] py-0">
+          <Badge variant="danger" className="text-[10px] py-0">
             Urgent
           </Badge>
         );
       case "high":
         return (
-          <Badge className="bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20 text-[10px] py-0">
+          <Badge variant="warning" className="text-[10px] py-0">
             High
           </Badge>
         );
       case "low":
         return (
-          <Badge className="bg-slate-500/10 text-slate-700 dark:text-slate-400 border-slate-500/20 text-[10px] py-0">
+          <Badge variant="neutral" className="text-[10px] py-0">
             Low
           </Badge>
         );
@@ -143,7 +143,7 @@ export function OrderProgressTable({
                       </span>
                       {getPriorityBadge(order.priority)}
                       {isRevision && (
-                        <Badge className="bg-red-500/15 text-red-600 border-red-500/30 text-[10px] py-0 font-bold">
+                        <Badge variant="danger" className="text-[10px] py-0 font-bold">
                           Revision
                         </Badge>
                       )}

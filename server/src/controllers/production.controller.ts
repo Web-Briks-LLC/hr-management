@@ -378,11 +378,12 @@ export const startWorkSession = async (req: Request, res: Response) => {
 export const getActiveWorkSession = async (req: Request, res: Response) => {
     try {
         const userId = req.user!.id;
-        const result = await productionService.getActiveWorkSession(userId);
+        const sessions = await productionService.getOpenWorkSessions(userId);
 
         return res.status(200).json({
             success: true,
-            data: result,
+            data: sessions[0] ?? null,
+            activeSessions: sessions.filter((session) => session.status === 'active'),
         });
     } catch (error: any) {
         console.error('getActiveWorkSession error:', error);

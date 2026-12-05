@@ -43,7 +43,7 @@ export function DeadlineCountdown({
                 } else {
                     setTimeRemaining(`-${hours}h`);
                 }
-                setColorClass('text-red-600 font-semibold');
+                setColorClass('text-red-600 dark:text-status-danger-foreground font-semibold');
             } else {
                 const days = Math.floor(diff / (1000 * 60 * 60 * 24));
                 const hours = Math.floor(
@@ -66,13 +66,13 @@ export function DeadlineCountdown({
                 const hoursRemaining = diff / (1000 * 60 * 60);
                 if (hoursRemaining > 24) {
                     // More than 24 hours - green
-                    setColorClass('text-green-600');
+                    setColorClass('text-green-600 dark:text-status-success-foreground');
                 } else if (hoursRemaining > 12) {
                     // 12-24 hours - yellow
-                    setColorClass('text-yellow-600 font-medium');
+                    setColorClass('text-yellow-600 dark:text-status-warning-foreground font-medium');
                 } else if (hoursRemaining > 0) {
                     // Less than 12 hours - orange
-                    setColorClass('text-orange-600 font-semibold');
+                    setColorClass('text-orange-600 dark:text-status-warning-foreground font-semibold');
                 }
             }
         };
@@ -86,7 +86,7 @@ export function DeadlineCountdown({
     }, [deadline, status]);
 
     return (
-        <span className={cn('text-sm tabular-nums', colorClass, className)}>
+        <span className={cn('text-sm tabular-nums whitespace-nowrap', colorClass, className)}>
             {timeRemaining}
         </span>
     );

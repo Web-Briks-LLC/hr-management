@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { useRouter } from "next/navigation";
 import { useGetStaffsQuery } from "@/redux/features/staff/staffApi";
 import { useGetAllShiftsQuery } from "@/redux/features/shift/shiftApi";
@@ -46,17 +46,17 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDebounce } from "../../../hooks/use-debounce";
 
-const statusColors: Record<string, string> = {
-    active: "bg-green-500",
-    inactive: "bg-red-500",
-    present: "bg-green-500",
-    absent: "bg-red-500",
-    late: "bg-yellow-500",
-    half_day: "bg-orange-500",
-    early_exit: "bg-purple-500",
-    on_leave: "bg-blue-500",
-    weekend: "bg-gray-500",
-    holiday: "bg-pink-500",
+const statusVariants: Record<string, ComponentProps<typeof Badge>["variant"]> = {
+    active: "success",
+    inactive: "danger",
+    present: "success",
+    absent: "danger",
+    late: "warning",
+    half_day: "warning",
+    early_exit: "review",
+    on_leave: "info",
+    weekend: "neutral",
+    holiday: "review",
 };
 
 const statusLabels: Record<string, string> = {
@@ -166,9 +166,7 @@ export default function StaffsPage() {
             return <Badge variant="outline">No Record</Badge>;
         }
         return (
-            <Badge
-                className={`${statusColors[status] || "bg-gray-400"} text-white hover:${statusColors[status]}`}
-            >
+            <Badge variant={statusVariants[status] ?? "neutral"}>
                 {statusLabels[status] || status}
             </Badge>
         );

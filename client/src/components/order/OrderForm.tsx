@@ -60,7 +60,8 @@ import {
     ListChecks,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { isImageFile } from '@/lib/image-file';
+import { OrderImageFiles } from '@/components/order/order-image-files';
+import { getBanglaWorkflowError } from '@/lib/order-production-errors';
 import { toast } from 'sonner';
 import { DatePicker } from '@/components/shared/DatePicker';
 import { DateTimePicker } from '@/components/shared/DateTimePicker';
@@ -159,7 +160,9 @@ export function OrderForm({
     );
     const [notes, setNotes] = useState(defaultValues?.notes || '');
     const [imageNames, setImageNames] = useState<string[]>(defaultValues?.imageNames || []);
-    const imageInputRef = useRef<HTMLInputElement>(null);
+    const manualImageQuantity = useRef(defaultValues?.imageQuantity ?? 1);
+    const quantityFromFiles = !defaultValues && imageNames.length > 0;
+    const quantityId = `${formId}-quantity`;
     const [newStepForService, setNewStepForService] = useState<string | null>(null);
     const [newStepName, setNewStepName] = useState('');
 
@@ -202,7 +205,7 @@ export function OrderForm({
         if (serverErrors) {
             const mappedErrors: Record<string, string> = {};
             Object.entries(serverErrors).forEach(([key, messages]) => {
-                mappedErrors[key] = messages[0];
+                mappedErrors[key] = getBanglaWorkflowError(messages[0], 'এই ঘরের তথ্য ঠিক করে আবার চেষ্টা করুন।');
             });
             setErrors((prev) => ({ ...prev, ...mappedErrors }));
         }
@@ -229,14 +232,8 @@ export function OrderForm({
 
     const changeImageNames = (names: string[]) => {
         setImageNames(names);
-        handleQtyChange(names.length || 1);
+        handleQtyChange(names.length || manualImageQuantity.current);
         clearError('imageNames');
-    };
-
-    const addImageFiles = (files: File[]) => {
-        const images = files.filter(isImageFile);
-        if (images.length !== files.length) toast.info(`${files.length - images.length} non-image file(s) ignored.`);
-        if (images.length) changeImageNames([...new Set([...imageNames, ...images.map((file) => file.name)])]);
     };
 
     const handlePerImagePriceChange = (val: number) => {
@@ -473,12 +470,12 @@ export function OrderForm({
     const handleCreateService = async () => {
         if (lockedRegistry) return;
         if (!newServiceName.trim()) {
-            toast.error('Service name is required');
+            toast.error('সার্ভিসের নাম লিখুন।');
             return;
         }
         const stepNames = [...new Set(newServiceSteps.split(/[,\n]/).map((name) => name.trim()).filter(Boolean))];
         if (!stepNames.length) {
-            toast.error('Add at least one micro-service');
+            toast.error('অন্তত একটি কাজের ধাপ যোগ করুন।');
             return;
         }
         try {
@@ -487,7 +484,7 @@ export function OrderForm({
                 description: newServiceDescription,
                 steps: stepNames.map((name, index) => ({ name, code: `STEP_${index + 1}`, order: index })),
             }).unwrap();
-            toast.success('Service created successfully');
+            toast.success('সার্ভিস তৈরি হয়েছে।');
             setSelectedServices((prev) => [...prev, result.data._id]);
             setStepSelections((prev) => ({ ...prev,
                 [result.data._id]: new Set((result.data.steps || []).map(getStepKey)),
@@ -498,8 +495,7 @@ export function OrderForm({
             setNewServiceSteps('');
             setIsNewServiceMode(false);
         } catch (error: unknown) {
-            const err = error as { data?: { message?: string } };
-            toast.error(err?.data?.message || 'Failed to create service');
+            toast.error(getBanglaWorkflowError(error, 'সার্ভিস তৈরি করা যায়নি। আবার চেষ্টা করুন।'));
         }
     };
 
@@ -508,7 +504,7 @@ export function OrderForm({
         const name = newStepName.trim();
         if (!svc || !name) return;
         if (svc.steps?.some((step) => step.name.toLowerCase() === name.toLowerCase())) {
-            toast.error('This work process already exists');
+            toast.error('এই কাজের ধাপটি ইতিমধ্যে আছে।');
             return;
         }
         const baseCode = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'step';
@@ -526,16 +522,15 @@ export function OrderForm({
             setNewStepForService(null);
             setNewStepName('');
             clearError('requiredSteps');
-            toast.success('Work process added');
+            toast.success('কাজের ধাপ যোগ হয়েছে।');
         } catch (error: unknown) {
-            const err = error as { data?: { message?: string } };
-            toast.error(err?.data?.message || 'Could not add work process');
+            toast.error(getBanglaWorkflowError(error, 'কাজের ধাপ যোগ করা যায়নি। আবার চেষ্টা করুন।'));
         }
     };
 
     const handleCreateFormat = async () => {
         if (!newFormatName.trim() || !newFormatExtension.trim()) {
-            toast.error('Format name and extension are required');
+            toast.error('ফাইল ফরম্যাটের নাম ও এক্সটেনশন লিখুন।');
             return;
         }
         try {
@@ -543,15 +538,14 @@ export function OrderForm({
                 name: newFormatName,
                 extension: newFormatExtension,
             }).unwrap();
-            toast.success('File format created successfully');
+            toast.success('ফাইল ফরম্যাট তৈরি হয়েছে।');
             setReturnFileFormat(result.data._id);
             clearError('returnFileFormat');
             setNewFormatName('');
             setNewFormatExtension('');
             setIsNewFormatMode(false);
         } catch (error: unknown) {
-            const err = error as { data?: { message?: string } };
-            toast.error(err?.data?.message || 'Failed to create file format');
+            toast.error(getBanglaWorkflowError(error, 'ফাইল ফরম্যাট তৈরি করা যায়নি। আবার চেষ্টা করুন।'));
         }
     };
 
@@ -627,7 +621,7 @@ export function OrderForm({
             result.error.issues.forEach((issue) => {
                 const path = issue.path[0] as string;
                 if (!fieldErrors[path]) {
-                    fieldErrors[path] = issue.message;
+                    fieldErrors[path] = getBanglaWorkflowError(issue.message, 'এই ঘরের তথ্য সঠিক নয়।');
                 }
             });
             setErrors(fieldErrors);
@@ -639,18 +633,18 @@ export function OrderForm({
         );
         if (missingStepsService) {
             setErrors({
-                requiredSteps: `Select at least one work-process step for "${missingStepsService.name}"`,
+                requiredSteps: `“${missingStepsService.name}” সার্ভিসের জন্য অন্তত একটি কাজের ধাপ বেছে নিন।`,
             });
             return false;
         }
         const serviceWithoutMicroServices = !lockedRegistry && selectedServices.find((id) => !allServices.find((svc) => svc._id === id)?.steps?.length);
         if (serviceWithoutMicroServices) {
-            setErrors({ requiredSteps: 'Each selected service needs a work process. Use + below to add one.' });
+            setErrors({ requiredSteps: 'নির্বাচিত প্রতিটি সার্ভিসে কাজের ধাপ থাকতে হবে। নিচের + বোতাম থেকে ধাপ যোগ করুন।' });
             return false;
         }
 
         if (!defaultValues && imageNames.length > 0 && imageNames.length !== imageQuantity) {
-            setErrors({ imageNames: `Add exactly ${imageQuantity} image files (${imageNames.length} selected).` });
+            setErrors({ imageNames: `ঠিক ${imageQuantity.toLocaleString("bn-BD")}টি ছবির ফাইল দিন। এখন ${imageNames.length.toLocaleString("bn-BD")}টি বাছাই করা হয়েছে।` });
             return false;
         }
 
@@ -663,7 +657,7 @@ export function OrderForm({
         
         const isValid = validateForm();
         if (!isValid) {
-            toast.error('Please fix the validation errors in the form.');
+            toast.error('ফর্মের ভুলগুলো ঠিক করে আবার চেষ্টা করুন।');
             return;
         }
 
@@ -688,23 +682,15 @@ export function OrderForm({
 
     return (
         <form id={formId} onSubmit={handleFormSubmit} className="space-y-5">
-                    {lockedRegistry && <p className="rounded-md border p-3 text-sm text-muted-foreground">This order's client, image count and work process are fixed because its filenames are registered. You can still update its other details.</p>}
-                    {!defaultValues && <div className="space-y-2">
-                        <Label>Order image files <span className="text-muted-foreground">(optional)</span></Label>
-                        <input ref={imageInputRef} type="file" accept="image/*,.psd,.psb,.ai,.eps,.dng,.cr2,.nef,.arw" multiple className="hidden" onChange={(event) => {
-                            addImageFiles(Array.from(event.target.files || []));
-                            event.target.value = '';
-                        }} />
-                        <div role="button" tabIndex={0} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); imageInputRef.current?.click(); } }} onClick={() => imageInputRef.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
-                            event.preventDefault();
-                            addImageFiles(Array.from(event.dataTransfer.files));
-                        }} className="rounded-md border border-dashed p-5 text-center text-sm text-muted-foreground cursor-pointer">
-                            Drop image files here or click to choose files. If no files are added, you can select the order manually in Production. Only filenames are registered; production files must match each full name and extension exactly.
-                        </div>
-                        <div className="flex items-center justify-between text-xs text-muted-foreground"><span>{imageNames.length} / {imageQuantity} filenames added</span><Button type="button" size="sm" variant="ghost" onClick={() => changeImageNames([])}>Clear</Button></div>
-                        <div className="max-h-28 overflow-auto text-xs">{imageNames.map((name, index) => <div key={`${name}-${index}`} className="flex justify-between py-0.5"><span>{index + 1}. {name}</span><button type="button" aria-label={`Remove ${name}`} onClick={() => changeImageNames(imageNames.filter((_, i) => i !== index))}><X className="h-3 w-3" /></button></div>)}</div>
-                        {errors.imageNames && <p className="text-xs text-destructive">{errors.imageNames}</p>}
-                    </div>}
+                    {lockedRegistry && <p className="rounded-md border p-3 text-sm text-muted-foreground">ফাইলের নাম নিবন্ধিত থাকায় এই অর্ডারের ক্লায়েন্ট, ছবির সংখ্যা ও কাজের ধাপ পরিবর্তন করা যাবে না। অন্য তথ্য সম্পাদনা করা যাবে।</p>}
+                    {!defaultValues && (
+                        <OrderImageFiles
+                            id={`${formId}-image-files`}
+                            names={imageNames}
+                            onChange={changeImageNames}
+                            error={errors.imageNames}
+                        />
+                    )}
                     {/* Order Name */}
                     <div className="space-y-2">
                         <Label className="text-sm font-medium flex items-center gap-2">
@@ -721,7 +707,7 @@ export function OrderForm({
                             className="h-10"
                         />
                         {errors.orderName && (
-                            <p className="text-xs text-destructive">
+                            <p lang="bn" className="text-xs text-destructive">
                                 {errors.orderName}
                             </p>
                         )}
@@ -789,7 +775,7 @@ export function OrderForm({
                                                             setSelectedServices([]);
                                                             setStepSelections({});
                                                             clearError('services');
-                                                            toast.info('Client changed. Select services and work steps again.');
+                                                            toast.info('ক্লায়েন্ট বদলেছে। সার্ভিস ও কাজের ধাপ আবার বেছে নিন।');
                                                         }
                                                         setOpenClient(false);
                                                         if (!selectedServices.length || switchingClient) setShowAllServices(false);
@@ -813,7 +799,7 @@ export function OrderForm({
                             </PopoverContent>
                         </Popover>
                         {errors.clientId && (
-                            <p className="text-xs text-destructive">
+                            <p lang="bn" className="text-xs text-destructive">
                                 {errors.clientId}
                             </p>
                         )}
@@ -872,7 +858,7 @@ export function OrderForm({
                                 placeholder="Select order date"
                             />
                             {errors.orderDate && (
-                                <p className="text-xs text-destructive">
+                                <p lang="bn" className="text-xs text-destructive">
                                     {errors.orderDate}
                                 </p>
                             )}
@@ -894,7 +880,7 @@ export function OrderForm({
                                 minDate={orderDate}
                             />
                             {errors.deadline && (
-                                <p className="text-xs text-destructive">
+                                <p lang="bn" className="text-xs text-destructive">
                                     {errors.deadline}
                                 </p>
                             )}
@@ -904,21 +890,34 @@ export function OrderForm({
                     {/* Quantity & Pricing Row */}
                     <div className="grid grid-cols-3 gap-4">
                         <div className="space-y-2">
-                            <Label className="text-sm font-medium flex items-center gap-2">
+                            <Label htmlFor={quantityId} className="text-sm font-medium flex items-center gap-2">
                                 <ImageIcon className="h-3.5 w-3.5 text-muted-foreground" />
                                 Quantity{' '}
                                 <span className="text-destructive">*</span>
                             </Label>
                             <Input
+                                id={quantityId}
                                 type="number"
                                 min="1"
+                                inputMode="numeric"
                                 disabled={lockedRegistry}
-                                className="h-10"
+                                readOnly={quantityFromFiles}
+                                aria-describedby={quantityFromFiles ? `${quantityId}-hint` : undefined}
+                                className="h-10 read-only:bg-muted/40"
                                 value={imageQuantity}
-                                onChange={(e) => handleQtyChange(Number(e.target.value) || 0)}
+                                onChange={(e) => {
+                                    const quantity = Number(e.target.value) || 0;
+                                    manualImageQuantity.current = quantity;
+                                    handleQtyChange(quantity);
+                                }}
                             />
+                            {quantityFromFiles && (
+                                <p id={`${quantityId}-hint`} className="text-xs text-muted-foreground">
+                                    Based on selected images.
+                                </p>
+                            )}
                             {errors.imageQuantity && (
-                                <p className="text-xs text-destructive">
+                                <p lang="bn" className="text-xs text-destructive">
                                     {errors.imageQuantity}
                                 </p>
                             )}
@@ -940,7 +939,7 @@ export function OrderForm({
                                         onChange={(e) => handlePerImagePriceChange(Number(e.target.value) || 0)}
                                     />
                                     {errors.perImagePrice && (
-                                        <p className="text-xs text-destructive">
+                                        <p lang="bn" className="text-xs text-destructive">
                                             {errors.perImagePrice}
                                         </p>
                                     )}
@@ -960,7 +959,7 @@ export function OrderForm({
                                         onChange={(e) => handleTotalPriceChange(Number(e.target.value) || 0)}
                                     />
                                     {errors.totalPrice && (
-                                        <p className="text-xs text-destructive">
+                                        <p lang="bn" className="text-xs text-destructive">
                                             {errors.totalPrice}
                                         </p>
                                     )}
@@ -1131,7 +1130,7 @@ export function OrderForm({
                             </div>
                         )}
                         {errors.services && (
-                            <p className="text-xs text-destructive">
+                            <p lang="bn" className="text-xs text-destructive">
                                 {errors.services}
                             </p>
                         )}
@@ -1195,7 +1194,7 @@ export function OrderForm({
                                 })}
                             </div>
                             {errors.requiredSteps && (
-                                <p className="text-xs text-destructive">
+                                <p lang="bn" className="text-xs text-destructive">
                                     {errors.requiredSteps}
                                 </p>
                             )}
@@ -1286,7 +1285,7 @@ export function OrderForm({
                                 </SelectContent>
                             </Select>
                             {errors.returnFileFormat && (
-                                <p className="text-xs text-destructive">
+                                <p lang="bn" className="text-xs text-destructive">
                                     {errors.returnFileFormat}
                                 </p>
                             )}
@@ -1340,7 +1339,7 @@ export function OrderForm({
                             className="resize-none"
                         />
                         {errors.instruction && (
-                            <p className="text-xs text-destructive">
+                            <p lang="bn" className="text-xs text-destructive">
                                 {errors.instruction}
                             </p>
                         )}
@@ -1366,7 +1365,7 @@ export function OrderForm({
                             className="resize-none"
                         />
                         {errors.notes && (
-                            <p className="text-xs text-destructive">
+                            <p lang="bn" className="text-xs text-destructive">
                                 {errors.notes}
                             </p>
                         )}

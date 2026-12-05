@@ -43,6 +43,7 @@ import { TablePagination } from "@/components/shared/table-pagination";
 import { EditorCell } from "@/components/production/editor-cell";
 import { StatTile } from "@/components/production/stat-tile";
 import { useGetStaffPerformanceAnalyticsQuery } from "@/redux/features/production/productionApi";
+import { WorkflowLoadError } from "@/components/shared/workflow-load-error";
 
 const PERIODS: Record<string, string> = {
   today: "Today",
@@ -57,7 +58,7 @@ export function StaffPerformanceAnalytics() {
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
 
-  const { data: response, isLoading } = useGetStaffPerformanceAnalyticsQuery({
+  const { data: response, isLoading, isError, refetch } = useGetStaffPerformanceAnalyticsQuery({
     filterType,
   });
   const data = response?.data;
@@ -76,7 +77,7 @@ export function StaffPerformanceAnalytics() {
 
   const exportCsv = () => {
     if (!editors.length) {
-      toast.error("There is no data in this period to export. Pick a different date range and try again.");
+      toast.warning("এই সময়ে এক্সপোর্ট করার মতো তথ্য নেই। অন্য সময়সীমা বেছে নিন।");
       return;
     }
     const head = ["Employee ID", "Editor", "Sessions", "Images", "Hours", "Seconds per image"];
@@ -89,7 +90,7 @@ export function StaffPerformanceAnalytics() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    toast.success("Ranking downloaded");
+    toast.success("এডিটর র‍্যাঙ্কিং ডাউনলোড হয়েছে।");
   };
 
   const empty = (cols: number, text: string) => (
@@ -102,6 +103,9 @@ export function StaffPerformanceAnalytics() {
 
   return (
     <div className="space-y-6">
+      {isError && !data && (
+        <WorkflowLoadError message="এডিটরদের কাজের পরিসংখ্যান লোড করা যায়নি।" retry={() => void refetch()} />
+      )}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatTile label="Images edited" value={summary.totalImages.toLocaleString()} hint="Finished in this period" icon={Layers} tone="green" isLoading={isLoading} />
         <StatTile label="Batches finished" value={summary.totalSessions.toLocaleString()} hint="Work sessions completed" icon={CheckCircle2} tone="blue" isLoading={isLoading} />

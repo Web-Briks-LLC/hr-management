@@ -444,7 +444,7 @@ export default function AssignShift() {
                                   <button
                                     type="button"
                                     onClick={() => removeStaff(id)}
-                                    className="rounded-full p-0.5 hover:bg-destructive hover:text-white transition-all"
+                                    className="rounded-full p-0.5 hover:bg-destructive hover:text-destructive-foreground transition-all"
                                   >
                                     <IconX size={12} />
                                   </button>

@@ -43,6 +43,7 @@ import {
 } from "@/components/shared/earnings-table";
 import { TablePagination } from "@/components/shared/table-pagination";
 import { useGetMonthlyEditorReportQuery } from "@/redux/features/production/productionApi";
+import { WorkflowLoadError } from "@/components/shared/workflow-load-error";
 
 const hours = (sec: number) => (sec / 3600).toFixed(2);
 
@@ -55,7 +56,7 @@ export function MonthlyEditorReport({ isSupervisor }: { isSupervisor: boolean })
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(10);
 
-  const { data, isLoading, isFetching } = useGetMonthlyEditorReportQuery({
+  const { data, isLoading, isFetching, isError, refetch } = useGetMonthlyEditorReportQuery({
     month,
     year,
   });
@@ -81,7 +82,7 @@ export function MonthlyEditorReport({ isSupervisor }: { isSupervisor: boolean })
 
   const exportExcel = () => {
     if (!rows.length) {
-      toast.error("There is no work recorded for this month and filter, so there is nothing to export. Try another month or clear the filters.");
+      toast.warning("এই মাস ও ফিল্টারে এক্সপোর্ট করার মতো কাজের রেকর্ড নেই। অন্য মাস বেছে নিন বা ফিল্টার সরান।");
       return;
     }
     const wb = XLSX.utils.book_new();
@@ -153,6 +154,9 @@ export function MonthlyEditorReport({ isSupervisor }: { isSupervisor: boolean })
 
   return (
     <div className="space-y-6">
+      {isError && !report && (
+        <WorkflowLoadError message="মাসিক প্রোডাকশন রিপোর্ট লোড করা যায়নি।" retry={() => void refetch()} />
+      )}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         {cards.map((c) => (
           <StatTile key={c.label} {...c} isLoading={isLoading} />

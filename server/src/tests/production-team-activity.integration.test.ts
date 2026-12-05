@@ -56,15 +56,16 @@ test('Team Activity attributes overnight work, cutoff, overtime, submissions and
             return { staffId, userId };
         };
         const worker = await person('Editor', night);
+        const parallel = await person('Parallel editor', night);
         const ot = await person('Overtime editor', night);
         const legacy = await person('Legacy editor', morning);
         const qa = await person('Reviewer', morning, 'Quality Assurance');
         const unassigned = await person('Unassigned', undefined, 'Graphics Editor');
         await User.collection.insertOne({ _id: admin, name: 'Supervisor', role: 'admin' });
-        const start = async (editor: Awaited<ReturnType<typeof person>>) => {
+        const start = async (editor: Awaited<ReturnType<typeof person>>, orderName = 'Fixture order') => {
             const orderId = id();
             await Order.collection.insertOne({
-                _id: orderId, orderName: 'Fixture order', status: 'pending', createdBy: admin, isPaid: false,
+                _id: orderId, orderName, status: 'pending', createdBy: admin, isPaid: false,
                 clientId: id(), returnFileFormat: id(), orderDate: at('05:00'), deadline: at('18:00'),
                 perImagePrice: 1, totalPrice: 1, imageQuantity: 1, imageRegistryLocked: true, timeline: [],
                 requiredSteps: [{ name: 'Edit', code: 'edit' }],
@@ -74,6 +75,7 @@ test('Team Activity attributes overnight work, cutoff, overtime, submissions and
             return { orderId, sessionId: String(started.session._id) };
         };
         const batch = await start(worker);
+        const parallelFirst = await start(parallel, 'Parallel order A');
         const overtimeBatch = await start(ot);
         const unassignedBatch = await start(unassigned);
         await Assignment.collection.updateOne({ staffId: worker.staffId }, {
@@ -90,6 +92,17 @@ test('Team Activity attributes overnight work, cutoff, overtime, submissions and
         assert.ok((await production.getSanitizedActiveOrders()).some((order) => order._id.equals(batch.orderId) && order.status === 'in_progress'));
 
         now = at('05:55');
+        const parallelSecond = await start(parallel, 'Parallel order B');
+        now = at('05:56');
+        const parallelFeed = await production.getLiveWorkSessions(undefined, 'admin', String(night));
+        const parallelRow = parallelFeed.roster.find((row) => row.name === 'Parallel editor');
+        assert.equal(parallelRow?.state, 'working');
+        assert.equal(parallelRow?.todaySeconds, 360);
+        assert.deepEqual(
+            parallelFeed.sessions.filter((row) => parallelRow?.sessionIds.some((id) => String(id) === String(row._id)))
+                .map((row) => row.order.orderName).sort(),
+            ['Parallel order A', 'Parallel order B'],
+        );
         await processProductionShiftTimers(undefined, true, now);
         await processProductionShiftTimers(undefined, true, now);
         assert.equal(await Notification.countDocuments({ userId: worker.userId, title: 'Your production shift is ending' }), 1);
@@ -101,6 +114,9 @@ test('Team Activity attributes overnight work, cutoff, overtime, submissions and
         });
         await processProductionShiftTimers(undefined, false, now);
         assert.equal(+(await Session.findById(batch.sessionId).lean())!.pausedAt!, +at('06:00'));
+        for (const { sessionId } of [parallelFirst, parallelSecond]) {
+            assert.equal(+(await Session.findById(sessionId).lean())!.pausedAt!, +at('06:00'));
+        }
         assert.equal((await Session.findById(overtimeBatch.sessionId).lean())?.status, 'active');
         assert.equal(String((await Image.findOne({ orderId: batch.orderId }).lean())?.currentSessionId), batch.sessionId);
         let feed = await production.getLiveWorkSessions(undefined, 'admin', 'now');
@@ -135,6 +151,7 @@ test('Team Activity attributes overnight work, cutoff, overtime, submissions and
         assert.equal(+(await Session.findById(legacyBatch.sessionId).lean())!.pausedAt!, +at('06:25'));
         assert.equal(morningFeed.sessions.find((row) => String(row._id) === legacyBatch.sessionId)?.reviewReason, 'Order is closed');
         assert.equal(nightFeed.roster.find((row) => row.name === 'Editor')?.todaySeconds, 600);
+        assert.equal(nightFeed.roster.find((row) => row.name === 'Parallel editor')?.todaySeconds, 600);
         assert.equal(nightFeed.roster.find((row) => row.name === 'Editor')?.todayImages, 0);
         const submitted = morningFeed.roster.find((row) => row.name === 'Editor');
         assert.equal(submitted?.todaySeconds, 600);

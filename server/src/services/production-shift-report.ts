@@ -8,6 +8,7 @@ import { lastRunStart, overtimeEnd, shiftOccurrence } from './production-shift.s
 
 const DAY = 86400000;
 type Window = { start: Date; end: Date };
+type WorkInterval = { start: number; end: number };
 type Shift = Parameters<typeof shiftOccurrence>[0] & { _id: Types.ObjectId; branchId?: Types.ObjectId | undefined };
 
 export async function productionShiftReport(
@@ -85,6 +86,7 @@ export async function productionShiftReport(
         submitted: new Set<string>(), approved: new Set<string>(), steps: 0, seconds: 0, unallocatedSeconds: 0,
         lastEndTime: null as Date | null,
     }]));
+    const workByStaff = new Map<string, WorkInterval[]>();
     for (const session of sessions) {
         const staffId = String(session.staffId);
         const row = rows.get(staffId)!;
@@ -117,15 +119,24 @@ export async function productionShiftReport(
             }
             continue;
         }
-        let seconds = 0;
+        const intervals = workByStaff.get(staffId) ?? [];
+        workByStaff.set(staffId, intervals);
         for (let i = 1; i < boundaries.length; i++) {
             const sliceStart = boundaries[i - 1]!;
             const sliceEnd = boundaries[i]!;
-            if (matchesShift(staffId, sliceStart) && !holds.some((hold) => hold.start <= sliceStart && sliceStart < hold.end)) {
-                seconds += (sliceEnd - sliceStart) / 1000;
+            if (sliceEnd > sliceStart && matchesShift(staffId, sliceStart) && !holds.some((hold) => hold.start <= sliceStart && sliceStart < hold.end)) {
+                intervals.push({ start: sliceStart, end: sliceEnd });
             }
         }
-        row.seconds += Math.floor(seconds);
+    }
+    for (const [staffId, intervals] of workByStaff) {
+        let total = 0;
+        let coveredUntil = -Infinity;
+        for (const interval of intervals.sort((a, b) => a.start - b.start)) {
+            total += Math.max(0, interval.end - Math.max(interval.start, coveredUntil));
+            coveredUntil = Math.max(coveredUntil, interval.end);
+        }
+        rows.get(staffId)!.seconds += Math.floor(total / 1000);
     }
     const audited = new Set(events.filter((event) => event.sessionId).map((event) => String(event.sessionId)));
     for (const event of events) {

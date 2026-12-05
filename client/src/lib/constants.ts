@@ -18,22 +18,31 @@ export const ORDER_PRIORITY_LABELS: Record<OrderPriority, string> = {
     urgent: "Urgent",
 };
 
+export const STATUS_TONE_CLASSES = {
+    neutral: "bg-muted text-muted-foreground",
+    success: "bg-status-success text-status-success-foreground",
+    info: "bg-status-info text-status-info-foreground",
+    warning: "bg-status-warning text-status-warning-foreground",
+    danger: "bg-status-danger text-status-danger-foreground",
+    review: "bg-status-review text-status-review-foreground",
+};
+
 export const ORDER_STATUS_COLORS: Record<OrderStatus, string> = {
-    pending: "bg-yellow-500/20 text-yellow-700 dark:text-yellow-400",
-    in_progress: "bg-blue-500/20 text-blue-700 dark:text-blue-400",
-    quality_check: "bg-purple-500/20 text-purple-700 dark:text-purple-400",
-    revision: "bg-orange-500/20 text-orange-700 dark:text-orange-400",
-    ready_to_deliver: "bg-teal-500/20 text-teal-700 dark:text-teal-400",
-    completed: "bg-green-500/20 text-green-700 dark:text-green-400",
-    delivered: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400",
-    cancelled: "bg-red-500/20 text-red-700 dark:text-red-400",
+    pending: STATUS_TONE_CLASSES.warning,
+    in_progress: STATUS_TONE_CLASSES.info,
+    quality_check: STATUS_TONE_CLASSES.review,
+    revision: STATUS_TONE_CLASSES.warning,
+    ready_to_deliver: STATUS_TONE_CLASSES.success,
+    completed: STATUS_TONE_CLASSES.success,
+    delivered: STATUS_TONE_CLASSES.success,
+    cancelled: STATUS_TONE_CLASSES.danger,
 };
 
 export const ORDER_PRIORITY_COLORS: Record<OrderPriority, string> = {
-    low: "bg-muted text-muted-foreground",
-    normal: "bg-blue-500/20 text-blue-700 dark:text-blue-400",
-    high: "bg-orange-500/20 text-orange-700 dark:text-orange-400",
-    urgent: "bg-red-500/20 text-red-700 dark:text-red-400",
+    low: STATUS_TONE_CLASSES.neutral,
+    normal: STATUS_TONE_CLASSES.info,
+    high: STATUS_TONE_CLASSES.warning,
+    urgent: STATUS_TONE_CLASSES.danger,
 };
 
 export const MONTH_OPTIONS = [
@@ -54,8 +63,8 @@ export const MONTH_OPTIONS = [
 export const PER_PAGE_OPTIONS = [10, 25, 50, 100];
 
 export const CLIENT_STATUS_OPTIONS = [
-    { value: "active", label: "Active", color: "text-green-600 bg-green-100" },
-    { value: "inactive", label: "Inactive", color: "text-gray-600 bg-gray-100" },
+    { value: "active", label: "Active", color: STATUS_TONE_CLASSES.success },
+    { value: "inactive", label: "Inactive", color: STATUS_TONE_CLASSES.neutral },
 ];
 
 export const CURRENCY_OPTIONS = [

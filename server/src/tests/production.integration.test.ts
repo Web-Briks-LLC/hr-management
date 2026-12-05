@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import mongoose, { Types } from 'mongoose';
+import { client as nativeMongoClient } from '../lib/db.js';
 import production from '../services/production.service.js';
 import Staff from '../models/staff.model.js';
 import User from '../models/user.model.js';
@@ -152,7 +153,7 @@ test('production lifecycle and competing requests on a real replica set', async 
         await t.test('new orders accept only their exact registered filenames', async () => {
             const orderId = await makeOrder(2);
             await Order.collection.updateOne({ _id: new Types.ObjectId(orderId) }, { $set: { imageRegistryLocked: true } });
-            assert.equal((await Order.findById(orderId).lean())?.imageRegistryLocked, true);
+            assert.equal((await production.getOrderImageStatus(orderId)).order.imageRegistryLocked, true);
             await Image.insertMany(['SPD1308.jpg', 'SPD1312.jpg'].map((imageName) => ({
                 orderId, imageName, status: 'unassigned', requiredSteps: ['Edit', 'Retouch'],
             })));
@@ -357,25 +358,45 @@ test('production lifecycle and competing requests on a real replica set', async 
                 );
             },
         );
-        await t.test(
-            'one editor cannot start two orders concurrently',
-            async () => {
-                const ids = [await makeOrder(1), await makeOrder(1)];
-                const results = await Promise.allSettled(
-                    ids.map((id) => take(id, ['x.jpg'])),
-                );
-                assert.equal(
-                    results.filter((r) => r.status === 'fulfilled').length,
-                    1,
-                );
-                const active = await Session.findOne({
-                    staffId: staffA,
-                    status: 'active',
-                });
-                assert.ok(active);
-                await cancel(active._id);
-            },
-        );
+        await t.test('parallel work on different orders keeps each batch independent', async () => {
+            const firstOrder = await makeOrder(3);
+            const secondOrder = await makeOrder(1);
+            const [first, second] = await Promise.all([
+                take(firstOrder, ['x.jpg']),
+                take(secondOrder, ['x.jpg']),
+            ]);
+            const firstId = String(first.session._id);
+            const secondId = String(second.session._id);
+            assert.deepEqual(
+                new Set((await production.getOpenWorkSessions(String(userA))).map((session) => String(session._id))),
+                new Set([firstId, secondId]),
+            );
+            await assert.rejects(take(firstOrder, ['y.jpg']), /active batch on this order/);
+            const sibling = await take(firstOrder, ['z.jpg'], userB);
+            await assert.rejects(production.reassignWorkSession(
+                { sessionId: String(sibling.session._id), newStaffId: String(staffA) },
+                String(admin),
+            ), /active batch on this order/);
+
+            await production.pauseWorkSession(firstId, String(userA));
+            const newer = await take(firstOrder, ['y.jpg']);
+            await assert.rejects(production.resumeWorkSession(firstId, String(userA)), /active batch on this order/);
+            await cancel(newer.session._id);
+            await production.resumeWorkSession(firstId, String(userA));
+            await production.finishWorkSession({ sessionId: firstId, completedSteps: ['Edit'] }, String(userA));
+            assert.equal((await Session.findById(secondId))?.status, 'active');
+            assert.equal(String((await Image.findOne({ orderId: secondOrder }))?.currentSessionId), secondId);
+
+            const reassigned = await production.reassignWorkSession(
+                { sessionId: String(sibling.session._id), newStaffId: String(staffA) },
+                String(admin),
+            );
+            assert.ok(reassigned.session);
+            assert.equal((await Session.findById(secondId))?.status, 'active');
+            assert.equal(reassigned.session.status, 'active');
+            await cancel(reassigned.session._id);
+            await cancel(secondId);
+        });
         await t.test(
             'hold reserves images; partial work survives handover; old owner cannot finish',
             async () => {
@@ -756,5 +777,6 @@ test('production lifecycle and competing requests on a real replica set', async 
     } finally {
         await mongoose.connection.dropDatabase();
         await mongoose.disconnect();
+        await (await nativeMongoClient()).close();
     }
 });

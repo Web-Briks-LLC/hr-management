@@ -102,6 +102,7 @@ interface OrderImagesResponse {
 interface ActiveSessionResponse {
     success: boolean;
     data: IProductionWorkSession | null;
+    activeSessions?: IProductionWorkSession[];
 }
 
 interface HeldSessionsResponse {

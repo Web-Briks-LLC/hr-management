@@ -9,7 +9,9 @@ multiple registered files share that basename, the editor must select the exact
 image from the available list. Historical copies count once toward order
 quantity while their sessions and audit history remain separate. Files are not uploaded.
 
-- **Hold for me** pauses time and keeps ownership. Another batch may be started.
+- Editors can run batches on different orders at the same time. Each editor can
+  have one active batch per order. **Hold for me** pauses a batch's timer and
+  keeps its images reserved.
 - **Release for others** frees images and keeps previously submitted steps.
   Editors can release the whole batch or drop specific filenames to release only
   those images. The remaining images stay assigned in the same session.
@@ -19,6 +21,8 @@ quantity while their sessions and audit history remain separate. Files are not u
   submit the remaining batch. Partly completed images become available; fully
   edited images await QC.
 - Supervisors can hand over a live/held batch, submit its steps, or release it.
+  In **Team Activity → All editors**, each editor's row shows their active and
+  held orders. Overlapping batch timers count once toward **Time in shift**.
 - QC approves submitted images or returns submitted/approved images for revision.
   Revision starts a new step cycle; prior steps remain in the audit snapshot and
   work sessions. Active or held images must be released/submitted before revision.
@@ -60,7 +64,7 @@ still need ordinary backup and database access controls.
 
 The test creates and drops only its own uniquely named `production_test_*`
 database; it does not read the app's MONGO_URI. It tests large batches, quantity,
-retaking work, simultaneous claims, one active session per editor, handover,
+retaking work, simultaneous claims, parallel orders per editor, handover,
 partial completion, revision, stale owners, literal search and audit rollback.
 
 UI components: official `shadcn@latest add combobox --yes --overwrite` was run

@@ -18,11 +18,16 @@ import { useGetAllClientsQuery } from "@/redux/features/client/clientApi";
 import type {
     IOrder,
     OrderStatus,
-    OrderPriority,
     OrderFilters,
     UpdateStatusInput,
 } from "@/types/order.type";
-import { ORDER_STATUS_LABELS, ORDER_PRIORITY_LABELS, PER_PAGE_OPTIONS } from "@/lib/constants";
+import {
+    ORDER_STATUS_LABELS,
+    ORDER_STATUS_COLORS,
+    ORDER_PRIORITY_LABELS,
+    ORDER_PRIORITY_COLORS,
+    PER_PAGE_OPTIONS,
+} from "@/lib/constants";
 import {
     Card,
     CardContent,
@@ -30,7 +35,12 @@ import {
     CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+    InputGroup,
+    InputGroupAddon,
+    InputGroupButton,
+    InputGroupInput,
+} from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -109,29 +119,13 @@ import {
 import { format } from "date-fns";
 import { DateTimePicker } from "@/components/shared/DateTimePicker";
 import { cn } from "@/lib/utils";
+import { getBanglaWorkflowError } from "@/lib/order-production-errors";
+import { WorkflowLoadError } from "@/components/shared/workflow-load-error";
 import { useSession } from "@/lib/auth-client";
 import { useGetMeQuery } from "@/redux/features/staff/staffApi";
 import { Role } from "@/constants/role";
 import { useGetOrderImagesQuery } from "@/redux/features/production/productionApi";
 import { ScrollArea } from "@/components/ui/scroll-area";
-
-const statusColors: Record<OrderStatus, string> = {
-    pending: "bg-yellow-500/20 text-yellow-700 dark:text-yellow-400",
-    in_progress: "bg-blue-500/20 text-blue-700 dark:text-blue-400",
-    quality_check: "bg-purple-500/20 text-purple-700 dark:text-purple-400",
-    revision: "bg-orange-500/20 text-orange-700 dark:text-orange-400",
-    ready_to_deliver: "bg-teal-500/20 text-teal-700 dark:text-teal-400",
-    completed: "bg-green-500/20 text-green-700 dark:text-green-400",
-    delivered: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400",
-    cancelled: "bg-red-500/20 text-red-700 dark:text-red-400",
-};
-
-const priorityColors: Record<OrderPriority, string> = {
-    low: "bg-muted text-muted-foreground",
-    normal: "bg-blue-500/20 text-blue-700 dark:text-blue-400",
-    high: "bg-orange-500/20 text-orange-700 dark:text-orange-400",
-    urgent: "bg-red-500/20 text-red-700 dark:text-red-400",
-};
 
 // Any status can be changed to any other status; only the current one is skipped.
 const canTransitionTo = (
@@ -139,9 +133,19 @@ const canTransitionTo = (
     targetStatus: OrderStatus,
 ): boolean => currentStatus !== targetStatus;
 
+const ORDER_STATUS_LABELS_BN: Record<OrderStatus, string> = {
+    pending: "অপেক্ষমাণ",
+    in_progress: "কাজ চলছে",
+    quality_check: "কোয়ালিটি চেক",
+    revision: "সংশোধন",
+    ready_to_deliver: "ডেলিভারির জন্য প্রস্তুত",
+    completed: "সম্পন্ন",
+    delivered: "ডেলিভারি হয়েছে",
+    cancelled: "বাতিল",
+};
+
 interface ApiErrorResponse {
     data?: {
-        message?: string;
         errors?: Record<string, string[]>;
     };
 }
@@ -287,17 +291,14 @@ function OrdersContent() {
             }).unwrap();
             toast.success(
                 sendEmail
-                    ? `Status updated to ${ORDER_STATUS_LABELS[emailPendingStatus]} and email sent!`
-                    : `Status updated to ${ORDER_STATUS_LABELS[emailPendingStatus]}!`,
+                    ? `অর্ডারের স্ট্যাটাস “${ORDER_STATUS_LABELS_BN[emailPendingStatus]}” করা হয়েছে এবং ইমেইল পাঠানো হয়েছে।`
+                    : `অর্ডারের স্ট্যাটাস “${ORDER_STATUS_LABELS_BN[emailPendingStatus]}” করা হয়েছে।`,
             );
             setIsEmailDialogOpen(false);
             setEmailPendingOrder(null);
             setEmailPendingStatus(null);
         } catch (error: unknown) {
-            const err = error as ApiErrorResponse;
-            toast.error(
-                err?.data?.message || "Failed to update status",
-            );
+            toast.error(getBanglaWorkflowError(error, "অর্ডারের স্ট্যাটাস বদলানো যায়নি। আবার চেষ্টা করুন।"));
         } finally {
             setIsEmailSending(false);
         }
@@ -341,6 +342,8 @@ function OrdersContent() {
         currentData: orderData,
         isLoading,
         isFetching,
+        isError: orderListFailed,
+        refetch: reloadOrders,
     } = useGetOrdersQuery({
         ...filters,
         page,
@@ -418,11 +421,11 @@ function OrdersContent() {
             if (result.data) {
                 const allIds = result.data.map((o) => o._id);
                 setSelectedOrderIds(new Set(allIds));
-                toast.success(`All ${allIds.length} orders selected`);
+                toast.success(`মোট ${allIds.length.toLocaleString("bn-BD")}টি অর্ডার বেছে নেওয়া হয়েছে।`);
             }
         } catch (error) {
             console.error("Failed to select all", error);
-            toast.error("Failed to select all orders");
+            toast.error("সব অর্ডার নির্বাচন করা যায়নি। আবার চেষ্টা করুন।");
         }
     };
 
@@ -448,14 +451,15 @@ function OrdersContent() {
         setServerErrors(undefined);
         try {
             await createOrder(data).unwrap();
-            toast.success("Order created successfully");
+            toast.success("অর্ডার তৈরি হয়েছে।");
             setIsAddDialogOpen(false);
         } catch (error: unknown) {
             const err = error as ApiErrorResponse;
             if (err?.data?.errors) {
                 setServerErrors(err.data.errors);
+                toast.error("ফর্মের ভুলগুলো ঠিক করে আবার চেষ্টা করুন।");
             } else {
-                toast.error(err?.data?.message || "Failed to create order");
+                toast.error(getBanglaWorkflowError(error, "অর্ডার তৈরি করা যায়নি। আবার চেষ্টা করুন।"));
             }
         }
     };
@@ -468,15 +472,16 @@ function OrdersContent() {
                 id: selectedOrder._id,
                 data,
             }).unwrap();
-            toast.success("Order updated successfully");
+            toast.success("অর্ডারের পরিবর্তন সেভ হয়েছে।");
             setIsEditDialogOpen(false);
             setSelectedOrder(null);
         } catch (error: unknown) {
             const err = error as ApiErrorResponse;
             if (err?.data?.errors) {
                 setServerErrors(err.data.errors);
+                toast.error("ফর্মের ভুলগুলো ঠিক করে আবার চেষ্টা করুন।");
             } else {
-                toast.error(err?.data?.message || "Failed to update order");
+                toast.error(getBanglaWorkflowError(error, "অর্ডারের পরিবর্তন সেভ করা যায়নি। আবার চেষ্টা করুন।"));
             }
         }
     };
@@ -485,12 +490,11 @@ function OrdersContent() {
         if (!selectedOrder) return;
         try {
             await deleteOrder(selectedOrder._id).unwrap();
-            toast.success("Order deleted successfully");
+            toast.success("অর্ডারটি মুছে ফেলা হয়েছে।");
             setIsDeleteDialogOpen(false);
             setSelectedOrder(null);
         } catch (error: unknown) {
-            const err = error as ApiErrorResponse;
-            toast.error(err?.data?.message || "Failed to delete order");
+            toast.error(getBanglaWorkflowError(error, "অর্ডারটি মুছে ফেলা যায়নি। আবার চেষ্টা করুন।"));
         }
     };
 
@@ -512,14 +516,14 @@ function OrdersContent() {
             ).length;
 
             if (successCount > 0) {
-                toast.success(`${successCount} order(s) deleted successfully`);
+                toast.success(`${successCount.toLocaleString("bn-BD")}টি অর্ডার মুছে ফেলা হয়েছে।`);
             }
             if (errorCount > 0) {
-                toast.error(`Failed to delete ${errorCount} order(s)`);
+                toast.error(`${errorCount.toLocaleString("bn-BD")}টি অর্ডার মুছে ফেলা যায়নি।`);
             }
         } catch (error) {
             console.error("Bulk delete error:", error);
-            toast.error("An unexpected error occurred during bulk deletion");
+            toast.error("একসঙ্গে অর্ডারগুলো মুছতে সমস্যা হয়েছে। আবার চেষ্টা করুন।");
         } finally {
             setIsBulkDeleting(false);
             setIsBulkDeleteDialogOpen(false);
@@ -567,11 +571,10 @@ function OrdersContent() {
                 data: { status: newStatus },
             }).unwrap();
             toast.success(
-                `Status updated to ${ORDER_STATUS_LABELS[newStatus]}`,
+                `অর্ডারের স্ট্যাটাস “${ORDER_STATUS_LABELS_BN[newStatus]}” করা হয়েছে।`,
             );
         } catch (error: unknown) {
-            const err = error as ApiErrorResponse;
-            toast.error(err?.data?.message || "Failed to update status");
+            toast.error(getBanglaWorkflowError(error, "অর্ডারের স্ট্যাটাস বদলানো যায়নি। আবার চেষ্টা করুন।"));
         }
     };
 
@@ -586,15 +589,13 @@ function OrdersContent() {
                 },
             }).unwrap();
             toast.success(
-                `Status updated to ${ORDER_STATUS_LABELS[pendingStatusChange.status]
-                }`,
+                `অর্ডারের স্ট্যাটাস “${ORDER_STATUS_LABELS_BN[pendingStatusChange.status]}” করা হয়েছে।`,
             );
             setIsStatusChangeDialogOpen(false);
             setPendingStatusChange(null);
             setStatusChangeNote("");
         } catch (error: unknown) {
-            const err = error as ApiErrorResponse;
-            toast.error(err?.data?.message || "Failed to update status");
+            toast.error(getBanglaWorkflowError(error, "অর্ডারের স্ট্যাটাস বদলানো যায়নি। আবার চেষ্টা করুন।"));
         }
     };
 
@@ -608,14 +609,13 @@ function OrdersContent() {
                     reason: extendReason,
                 },
             }).unwrap();
-            toast.success("Deadline extended successfully");
+            toast.success("অর্ডারের সময়সীমা বাড়ানো হয়েছে।");
             setIsExtendDialogOpen(false);
             setNewDeadline(undefined);
             setExtendReason("");
             setSelectedOrder(null);
         } catch (error: unknown) {
-            const err = error as ApiErrorResponse;
-            toast.error(err?.data?.message || "Failed to extend deadline");
+            toast.error(getBanglaWorkflowError(error, "অর্ডারের সময়সীমা বাড়ানো যায়নি। আবার চেষ্টা করুন।"));
         }
     };
 
@@ -626,13 +626,12 @@ function OrdersContent() {
                 id: selectedOrder._id,
                 data: { instruction: revisionInstruction },
             }).unwrap();
-            toast.success("Revision added successfully");
+            toast.success("সংশোধনের নির্দেশনা যোগ হয়েছে।");
             setIsRevisionDialogOpen(false);
             setRevisionInstruction("");
             setSelectedOrder(null);
         } catch (error: unknown) {
-            const err = error as ApiErrorResponse;
-            toast.error(err?.data?.message || "Failed to add revision");
+            toast.error(getBanglaWorkflowError(error, "সংশোধনের নির্দেশনা যোগ করা যায়নি। আবার চেষ্টা করুন।"));
         }
     };
 
@@ -694,16 +693,16 @@ function OrdersContent() {
                 </div>
 
                 {/* Stats Cards - Row 1 */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 dark:*:inset-shadow-[0_1px_0_#ffffff12]">
                     {/* Total Orders Card */}
-                    <button {...statusCardProps(undefined)} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-slate-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-slate-500/5 hover:border-slate-500/30">
+                    <button {...statusCardProps(undefined)} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-slate-500/10 via-card dark:from-slate-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-slate-500/5 hover:border-slate-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-slate-500/10 blur-2xl transition-all duration-300 group-hover:bg-slate-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-500/10 text-slate-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-slate-500/20">
                                     <Package className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium opacity-70">
+                                <Badge variant="neutral" className="text-[10px]">
                                     Total
                                 </Badge>
                             </div>
@@ -717,18 +716,18 @@ function OrdersContent() {
                     </button>
 
                     {/* Pending Card */}
-                    <button {...statusCardProps("pending")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-yellow-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-yellow-500/5 hover:border-yellow-500/30">
+                    <button {...statusCardProps("pending")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-yellow-500/10 via-card dark:from-yellow-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-yellow-500/5 hover:border-yellow-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-yellow-500/10 blur-2xl transition-all duration-300 group-hover:bg-yellow-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-yellow-500/10 text-yellow-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-yellow-500/20">
                                     <Clock className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium bg-yellow-500/5 text-yellow-500 border-yellow-500/20">
+                                <Badge variant="warning" className="text-[10px]">
                                     Pending
                                 </Badge>
                             </div>
-                            <h3 className="text-3xl font-bold tracking-tight text-yellow-600 dark:text-yellow-400">
+                            <h3 className="text-3xl font-bold tracking-tight text-status-warning-foreground">
                                 {stats?.pending || 0}
                             </h3>
                             <p className="text-xs text-muted-foreground mt-3 pt-3 border-t border-yellow-500/10 font-medium">
@@ -738,18 +737,18 @@ function OrdersContent() {
                     </button>
 
                     {/* In Progress Card */}
-                    <button {...statusCardProps("in_progress")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-blue-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-blue-500/5 hover:border-blue-500/30">
+                    <button {...statusCardProps("in_progress")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-blue-500/10 via-card dark:from-blue-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-blue-500/5 hover:border-blue-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-blue-500/10 blur-2xl transition-all duration-300 group-hover:bg-blue-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-blue-500/20">
                                     <Loader className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium bg-blue-500/5 text-blue-500 border-blue-500/20">
+                                <Badge variant="info" className="text-[10px]">
                                     Progress
                                 </Badge>
                             </div>
-                            <h3 className="text-3xl font-bold tracking-tight text-blue-600 dark:text-blue-400">
+                            <h3 className="text-3xl font-bold tracking-tight text-status-info-foreground">
                                 {stats?.inProgress || 0}
                             </h3>
                             <p className="text-xs text-muted-foreground mt-3 pt-3 border-t border-blue-500/10 font-medium">
@@ -759,18 +758,18 @@ function OrdersContent() {
                     </button>
 
                     {/* Quality Check Card */}
-                    <button {...statusCardProps("quality_check")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-purple-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-purple-500/5 hover:border-purple-500/30">
+                    <button {...statusCardProps("quality_check")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-purple-500/10 via-card dark:from-purple-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-purple-500/5 hover:border-purple-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-purple-500/10 blur-2xl transition-all duration-300 group-hover:bg-purple-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/10 text-purple-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-purple-500/20">
                                     <AlertCircle className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium bg-purple-500/5 text-purple-500 border-purple-500/20">
+                                <Badge variant="review" className="text-[10px]">
                                     QC
                                 </Badge>
                             </div>
-                            <h3 className="text-3xl font-bold tracking-tight text-purple-600 dark:text-purple-400">
+                            <h3 className="text-3xl font-bold tracking-tight text-status-review-foreground">
                                 {stats?.qualityCheck || 0}
                             </h3>
                             <p className="text-xs text-muted-foreground mt-3 pt-3 border-t border-purple-500/10 font-medium">
@@ -781,20 +780,20 @@ function OrdersContent() {
                 </div>
 
                 {/* Stats Cards - Row 2 */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 dark:*:inset-shadow-[0_1px_0_#ffffff12]">
                     {/* Revision Card */}
-                    <button {...statusCardProps("revision")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-orange-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-orange-500/5 hover:border-orange-500/30">
+                    <button {...statusCardProps("revision")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-orange-500/10 via-card dark:from-orange-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-orange-500/5 hover:border-orange-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-orange-500/10 blur-2xl transition-all duration-300 group-hover:bg-orange-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-500/10 text-orange-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-orange-500/20">
                                     <RotateCcw className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium bg-orange-500/5 text-orange-500 border-orange-500/20">
+                                <Badge variant="warning" className="text-[10px]">
                                     Revision
                                 </Badge>
                             </div>
-                            <h3 className="text-3xl font-bold tracking-tight text-orange-600 dark:text-orange-400">
+                            <h3 className="text-3xl font-bold tracking-tight text-status-warning-foreground">
                                 {stats?.revision || 0}
                             </h3>
                             <p className="text-xs text-muted-foreground mt-3 pt-3 border-t border-orange-500/10 font-medium">
@@ -804,18 +803,18 @@ function OrdersContent() {
                     </button>
 
                     {/* Completed Card */}
-                    <button {...statusCardProps(canSeeFinalStatus ? "completed" : "ready_to_deliver")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-green-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-green-500/5 hover:border-green-500/30">
+                    <button {...statusCardProps(canSeeFinalStatus ? "completed" : "ready_to_deliver")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-green-500/10 via-card dark:from-green-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-green-500/5 hover:border-green-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-green-500/10 blur-2xl transition-all duration-300 group-hover:bg-green-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-green-500/10 text-green-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-green-500/20">
                                     <CheckCircle className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium bg-green-500/5 text-green-500 border-green-500/20">
+                                <Badge variant="success" className="text-[10px]">
                                     {canSeeFinalStatus ? "Completed" : "Ready to Deliver"}
                                 </Badge>
                             </div>
-                            <h3 className="text-3xl font-bold tracking-tight text-green-600 dark:text-green-400">
+                            <h3 className="text-3xl font-bold tracking-tight text-status-success-foreground">
                                 {(canSeeFinalStatus
                                     ? stats?.completed
                                     : stats?.readyToDeliver) || 0}
@@ -830,18 +829,18 @@ function OrdersContent() {
 
                     {/* Delivered Card - admin / super_admin only */}
                     {canSeeFinalStatus && (
-                    <button {...statusCardProps("delivered")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-emerald-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-emerald-500/5 hover:border-emerald-500/30">
+                    <button {...statusCardProps("delivered")} className="text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary aria-pressed:ring-2 aria-pressed:ring-primary group relative overflow-hidden rounded-2xl border bg-linear-to-br from-emerald-500/10 via-card dark:from-emerald-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-emerald-500/5 hover:border-emerald-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-emerald-500/10 blur-2xl transition-all duration-300 group-hover:bg-emerald-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-emerald-500/20">
                                     <CheckCircle className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium bg-emerald-500/5 text-emerald-500 border-emerald-500/20">
+                                <Badge variant="success" className="text-[10px]">
                                     Delivered
                                 </Badge>
                             </div>
-                            <h3 className="text-3xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
+                            <h3 className="text-3xl font-bold tracking-tight text-status-success-foreground">
                                 {stats?.delivered || 0}
                             </h3>
                             <p className="text-xs text-muted-foreground mt-3 pt-3 border-t border-emerald-500/10 font-medium">
@@ -852,18 +851,18 @@ function OrdersContent() {
                     )}
 
                     {/* Overdue Card */}
-                    <div className="group relative overflow-hidden rounded-2xl border bg-linear-to-br from-red-500/10 via-card to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-red-500/5 hover:border-red-500/30">
+                    <div className="group relative overflow-hidden rounded-2xl border bg-linear-to-br from-red-500/10 via-card dark:from-red-400/20 to-card p-5 transition-all duration-300 hover:shadow-xl hover:shadow-red-500/5 hover:border-red-500/30">
                         <div className="absolute -right-4 -top-4 h-20 w-20 rounded-full bg-red-500/10 blur-2xl transition-all duration-300 group-hover:bg-red-500/20" />
                         <div className="relative">
                             <div className="flex items-center justify-between mb-3">
                                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-500/10 text-red-500 transition-all duration-300 group-hover:scale-110 group-hover:bg-red-500/20">
                                     <AlertTriangle className="h-5 w-5" />
                                 </div>
-                                <Badge variant="outline" className="text-[10px] font-medium bg-red-500/5 text-red-500 border-red-500/20">
+                                <Badge variant="danger" className="text-[10px]">
                                     Overdue
                                 </Badge>
                             </div>
-                            <h3 className="text-3xl font-bold tracking-tight text-red-600 dark:text-red-400">
+                            <h3 className="text-3xl font-bold tracking-tight text-status-danger-foreground">
                                 {stats?.overdue || 0}
                             </h3>
                             <p className="text-xs text-muted-foreground mt-3 pt-3 border-t border-red-500/10 font-medium">
@@ -962,39 +961,38 @@ function OrdersContent() {
                 </CardHeader>
                 <CardContent className="space-y-6">
                     {/* Filters Toolbar */}
-                    <div className="flex flex-wrap items-center gap-3 p-4 bg-muted/30 rounded-lg border border-border/50">
+                    <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border/50 bg-muted/30 p-3">
                         <div className="flex items-center gap-2 shrink-0">
                             <div className="bg-primary/10 p-2 rounded-full">
                                 <Filter className="h-4 w-4 text-primary" />
                             </div>
-                            <span className="text-sm font-medium">Filters:</span>
+                            <span className="text-sm font-medium">Filters</span>
                         </div>
                         <TooltipProvider>
-                            <div className="flex flex-wrap gap-3 items-center flex-1">
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
                                 {/* Search */}
-                                <div className="relative flex-1 min-w-[200px]">
-                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                                    <Input
+                                <InputGroup className="basis-full border-border bg-background/60 md:min-w-52 md:flex-1">
+                                    <InputGroupInput
+                                        aria-label="Search orders"
                                         placeholder="Search orders..."
                                         value={filters.search || ""}
-                                        onChange={(e) =>
-                                            handleFilterChange(
-                                                "search",
-                                                e.target.value,
-                                            )
-                                        }
-                                        className="pl-9 pr-8 h-9 bg-background/60 border-input text-sm"
+                                        onChange={(e) => handleFilterChange("search", e.target.value)}
                                     />
+                                    <InputGroupAddon>
+                                        <Search aria-hidden="true" />
+                                    </InputGroupAddon>
                                     {filters.search && (
-                                        <button
-                                            onClick={() => handleFilterChange("search", "")}
-                                            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-foreground transition-colors"
-                                            type="button"
-                                        >
-                                            <X className="h-3.5 w-3.5" />
-                                        </button>
+                                        <InputGroupAddon align="inline-end">
+                                            <InputGroupButton
+                                                size="icon-xs"
+                                                aria-label="Clear order search"
+                                                onClick={() => handleFilterChange("search", "")}
+                                            >
+                                                <X aria-hidden="true" />
+                                            </InputGroupButton>
+                                        </InputGroupAddon>
                                     )}
-                                </div>
+                                </InputGroup>
 
                                 {/* Month Filter */}
                                 <Select
@@ -1004,7 +1002,7 @@ function OrdersContent() {
                                         setPage(1);
                                     }}
                                 >
-                                    <SelectTrigger className="w-[130px] h-9 bg-background/60 text-xs font-medium">
+                                    <SelectTrigger aria-label="Filter by month" className="w-[130px] max-w-full border-border bg-background/60">
                                         <SelectValue placeholder="All Months" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1028,7 +1026,7 @@ function OrdersContent() {
                                         setPage(1);
                                     }}
                                 >
-                                    <SelectTrigger className="w-[110px] h-9 bg-background/60 text-xs font-medium">
+                                    <SelectTrigger aria-label="Filter by year" className="w-[110px] max-w-full border-border bg-background/60">
                                         <SelectValue placeholder="All Years" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1055,11 +1053,11 @@ function OrdersContent() {
                                         )
                                     }
                                 >
-                                    <SelectTrigger className="w-[130px] h-9 bg-background/60 text-xs font-medium">
-                                        <SelectValue placeholder="All Status" />
+                                    <SelectTrigger aria-label="Filter by status" className="w-[130px] max-w-full border-border bg-background/60">
+                                        <SelectValue placeholder="All statuses" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="all" className="text-xs">All Status</SelectItem>
+                                        <SelectItem value="all" className="text-xs">All statuses</SelectItem>
                                         {Object.entries(ORDER_STATUS_LABELS)
                                             .filter(
                                                 ([value]) =>
@@ -1089,11 +1087,11 @@ function OrdersContent() {
                                         )
                                     }
                                 >
-                                    <SelectTrigger className="w-[130px] h-9 bg-background/60 text-xs font-medium">
-                                        <SelectValue placeholder="All Priority" />
+                                    <SelectTrigger aria-label="Filter by priority" className="w-[130px] max-w-full border-border bg-background/60">
+                                        <SelectValue placeholder="All priorities" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="all" className="text-xs">All Priority</SelectItem>
+                                        <SelectItem value="all" className="text-xs">All priorities</SelectItem>
                                         {Object.entries(
                                             ORDER_PRIORITY_LABELS,
                                         ).map(([value, label]) => (
@@ -1118,7 +1116,7 @@ function OrdersContent() {
                                         )
                                     }
                                 >
-                                    <SelectTrigger className="w-[140px] h-9 bg-background/60 text-xs font-medium">
+                                    <SelectTrigger aria-label="Filter by client" className="w-[140px] max-w-full border-border bg-background/60">
                                         <SelectValue placeholder="All Clients" />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1234,11 +1232,11 @@ function OrdersContent() {
                         )}
 
                     {/* Table Container */}
-                    <div className="rounded-md border border-border/60 overflow-hidden">
+                    <div className="overflow-hidden rounded-lg border border-border/60">
                         {isLoading || (isFetching && !orderData) ? (
                             <Table>
                                 <TableHeader className="bg-muted/40">
-                                    <TableRow className="hover:bg-muted/40 border-b-border/60">
+                                    <TableRow className="border-b-border/60 hover:bg-muted/40">
                                         <TableHead className="font-semibold py-3 pl-4">Name</TableHead>
                                         <TableHead className="font-semibold py-3">Client</TableHead>
                                         <TableHead className="font-semibold py-3">Time Left</TableHead>
@@ -1284,10 +1282,12 @@ function OrdersContent() {
                                     ))}
                                 </TableBody>
                             </Table>
+                        ) : orderListFailed && !orderData ? (
+                            <WorkflowLoadError message="অর্ডারের তালিকা লোড করা যায়নি।" retry={() => void reloadOrders()} />
                         ) : (
                             <Table>
                                 <TableHeader className="bg-muted/40">
-                                    <TableRow className="hover:bg-muted/40 border-b-border/60">
+                                    <TableRow className="border-b-border/60 hover:bg-muted/40">
                                         {isSelectionMode && (
                                             <TableHead className="w-[50px] py-3 pl-4">
                                                 <Checkbox
@@ -1429,7 +1429,7 @@ function OrdersContent() {
                                                         `$${order.totalPrice.toFixed(2)}`
                                                     )}
                                                 </TableCell>
-                                                <TableCell className='py-3 flex items-center justify-center w-auto'>
+                                                <TableCell className="py-3">
                                                     <Select
                                                         value={order.status}
                                                         onValueChange={(
@@ -1443,12 +1443,8 @@ function OrdersContent() {
                                                         disabled={isUpdatingStatus}
                                                     >
                                                         <SelectTrigger
-                                                            className={cn(
-                                                                statusColors[
-                                                                order
-                                                                    .status
-                                                                ],
-                                                            )}
+                                                            aria-label={`Status for ${order.orderName}`}
+                                                            className={cn("mx-auto w-44 border-border", ORDER_STATUS_COLORS[order.status])}
                                                         >
                                                             <SelectValue />
                                                         </SelectTrigger>
@@ -1493,18 +1489,16 @@ function OrdersContent() {
                                                     </Select>
                                                 </TableCell>
                                                 <TableCell className="py-3">
-                                                    <span
-                                                        className={`px-2 py-1 rounded-full text-xs font-medium ${priorityColors[
-                                                            order.priority
-                                                            ]
-                                                            }`}
+                                                    <Badge
+                                                        variant="outline"
+                                                        className={cn("border-transparent", ORDER_PRIORITY_COLORS[order.priority])}
                                                     >
                                                         {
                                                             ORDER_PRIORITY_LABELS[
                                                             order.priority
                                                             ]
                                                         }
-                                                    </span>
+                                                    </Badge>
                                                 </TableCell>
                                                 <TableCell className="w-auto">
                                                     <TooltipProvider>
@@ -1677,7 +1671,7 @@ function OrdersContent() {
                                 <span className="font-semibold text-foreground">{meta.total}</span> orders
                             </div>
 
-                            <div className="flex items-center gap-6">
+                            <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2 sm:w-auto sm:justify-end">
                                 <div className="flex items-center gap-2">
                                     <span className="text-xs text-muted-foreground whitespace-nowrap">Rows per page</span>
                                     <Select
@@ -1833,7 +1827,7 @@ function OrdersContent() {
                                     </p>
                                     <Badge
                                         className={
-                                            statusColors[selectedOrder.status]
+                                            ORDER_STATUS_COLORS[selectedOrder.status]
                                         }
                                     >
                                         {
@@ -1914,7 +1908,7 @@ function OrdersContent() {
                                     </p>
                                     <Badge
                                         className={
-                                            priorityColors[
+                                            ORDER_PRIORITY_COLORS[
                                             selectedOrder.priority
                                             ]
                                         }
@@ -2016,8 +2010,8 @@ function OrdersContent() {
                                             Loading images…
                                         </p>
                                     ) : isSelectedOrderImagesError ? (
-                                        <p className="text-sm text-destructive">
-                                            Could not load the image list.
+                                        <p role="alert" lang="bn" className="text-sm text-destructive">
+                                            ছবির তালিকা লোড করা যায়নি।
                                         </p>
                                     ) : selectedOrderImagesData?.data.images.length ? (
                                         <div className="space-y-1">
@@ -2285,10 +2279,8 @@ function OrdersContent() {
                 <AlertDialogContent>
                     <AlertDialogHeader>
                         <AlertDialogTitle>Delete Order</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            Are you sure you want to delete order{" "}
-                            <strong>{selectedOrder?.orderName}</strong>? This
-                            action cannot be undone.
+                        <AlertDialogDescription lang="bn">
+                            অর্ডার <strong>{selectedOrder?.orderName}</strong> মুছে ফেলবেন? মুছে ফেলার পর অর্ডারটি ফেরত আনা যাবে না।
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -2317,12 +2309,8 @@ function OrdersContent() {
                         <AlertDialogTitle>
                             Delete Selected Orders
                         </AlertDialogTitle>
-                        <AlertDialogDescription>
-                            Are you sure you want to delete{" "}
-                            <strong>{selectedOrderIds.size}</strong> selected
-                            order
-                            {selectedOrderIds.size !== 1 ? "s" : ""}? This
-                            action cannot be undone.
+                        <AlertDialogDescription lang="bn">
+                            নির্বাচিত <strong>{selectedOrderIds.size.toLocaleString("bn-BD")}</strong>টি অর্ডার মুছে ফেলবেন? মুছে ফেলার পর সেগুলো ফেরত আনা যাবে না।
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

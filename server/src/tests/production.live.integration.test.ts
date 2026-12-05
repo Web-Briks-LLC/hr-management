@@ -92,6 +92,21 @@ test('live HTTP flow with three independent accounts', async () => {
         const winner = claims[0]!.status === 201 ? editorA : editorB;
         const loser = claims[0]!.status === 201 ? editorB : editorA;
         const firstSession = claims.find((item) => item.status === 201)!.body.data.session._id;
+        const secondOrder = await post('/api/orders', { ...orderInput, orderName: 'Codex Duplicate Test',
+            imageQuantity: 1, imageNames: ['SPD1308.jpg'] }, admin.cookie);
+        assert.equal(secondOrder.status, 201, JSON.stringify(secondOrder.body));
+        const additionalWork = await post('/api/production/session/start', {
+            orderId: secondOrder.body.data._id, imageNames: ['SPD1308.jpg'],
+        }, winner.cookie);
+        assert.equal(additionalWork.status, 201, JSON.stringify(additionalWork.body));
+        const additionalId = additionalWork.body.data.session._id;
+        const workstation = await fetch(`${base}/api/production/session/active`, { headers: { cookie: winner.cookie } });
+        assert.equal(workstation.status, 200);
+        const { data: primarySession, activeSessions } = await workstation.json() as {
+            data: { _id: string }; activeSessions: {_id: string}[];
+        };
+        assert.equal(primarySession._id, firstSession);
+        assert.deepEqual(activeSessions.map((row) => row._id), [firstSession, additionalId]);
         const closeWithOpenBatch = await post(`/api/orders/${orderId}/status`, {
             status: 'ready_to_deliver',
         }, admin.cookie, 'PATCH');
@@ -103,9 +118,13 @@ test('live HTTP flow with three independent accounts', async () => {
         const liveData = await live.json() as { data: { sessions: { _id: string; reviewReason?: string }[] } };
         assert.equal(liveData.data.sessions.find((row) => row._id === firstSession)?.reviewReason,
             'No confirmed shift or active overtime');
+        assert.ok(liveData.data.sessions.some((row) => row._id === additionalId));
         const partial = await post('/api/production/session/finish', { sessionId: firstSession, completedSteps: ['Path'] }, winner.cookie);
         assert.equal(partial.status, 200, JSON.stringify(partial.body));
         assert.equal((await Image.findOne({ orderId, imageName: 'SPD1308.jpg' }).lean())?.status, 'partially_completed');
+        const remaining = await fetch(`${base}/api/production/session/active`, { headers: { cookie: winner.cookie } });
+        const remainingData = await remaining.json() as { activeSessions: {_id: string}[] };
+        assert.deepEqual(remainingData.activeSessions.map((row) => row._id), [additionalId]);
         const second = await post('/api/production/session/start', startBody, loser.cookie);
         assert.equal(second.status, 201, JSON.stringify(second.body));
         const forbiddenQc = await post('/api/production/session/finish', {
@@ -130,9 +149,6 @@ test('live HTTP flow with three independent accounts', async () => {
         assert.equal(edit.status, 200, JSON.stringify(edit.body));
         const locked = await post(`/api/orders/${orderId}`, { imageQuantity: 3 }, admin.cookie, 'PATCH');
         assert.equal(locked.status, 409);
-        const secondOrder = await post('/api/orders', { ...orderInput, orderName: 'Codex Duplicate Test',
-            imageQuantity: 1, imageNames: ['SPD1308.jpg'] }, admin.cookie);
-        assert.equal(secondOrder.status, 201, JSON.stringify(secondOrder.body));
         const ambiguous = await post('/api/production/orders/resolve', { imageNames: ['SPD1308.jpg'] }, editorA.cookie);
         assert.equal(ambiguous.status, 409);
         assert.equal(ambiguous.body.candidates.length, 2);

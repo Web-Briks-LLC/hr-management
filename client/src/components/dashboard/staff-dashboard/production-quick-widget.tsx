@@ -22,10 +22,13 @@ interface ProductionQuickWidgetProps {
 }
 
 export function ProductionQuickWidget({ staff }: ProductionQuickWidgetProps) {
-    const { data: activeSessionData } = useGetActiveSessionQuery();
+    const { data: activeSessionData } = useGetActiveSessionQuery(undefined, { pollingInterval: 15000 });
     const { data: analyticsData } = useGetStaffPerformanceAnalyticsQuery({ filterType: 'today' });
 
-    const activeSession = activeSessionData?.data;
+    const primarySession = activeSessionData?.data;
+    const activeSessions = activeSessionData?.activeSessions ?? (primarySession?.status === 'active' ? [primarySession] : []);
+    const onHold = !activeSessions.length && primarySession?.status === 'paused';
+    const sessions = onHold ? [primarySession] : activeSessions;
     const todaySummary = analyticsData?.data?.summary;
 
     // If telemarketer, do not render
@@ -33,13 +36,7 @@ export function ProductionQuickWidget({ staff }: ProductionQuickWidgetProps) {
         return null;
     }
 
-    if (activeSession) {
-        const orderName =
-            typeof activeSession.orderId === 'object' && activeSession.orderId !== null
-                ? (activeSession.orderId as { orderName?: string }).orderName || 'Active Order'
-                : 'Active Order';
-        const onHold = activeSession.status === 'paused';
-
+    if (sessions.length) {
         return (
             <Card className={`border-2 bg-linear-to-r to-card shadow-lg ${onHold ? 'border-amber-500/40 from-amber-500/10 via-amber-500/5 shadow-amber-500/5' : 'border-emerald-500/40 from-emerald-500/10 via-emerald-500/5 shadow-emerald-500/5'}`}>
                 <CardContent className="p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -56,15 +53,23 @@ export function ProductionQuickWidget({ staff }: ProductionQuickWidgetProps) {
                                     </span>
                                 )}
                                 <span className={`text-xs font-bold uppercase tracking-wider ${onHold ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                                    {onHold ? 'Session On Hold' : 'Active Editing Session'}
+                                    {onHold ? 'Session On Hold' : 'Active Editing Orders'}
                                 </span>
                             </div>
-                            <h4 className="text-base font-bold text-foreground mt-0.5">
-                                Order: {orderName}
-                            </h4>
-                            <p className="text-xs text-muted-foreground">
-                                {activeSession.imageCount} image(s) locked in this batch
-                            </p>
+                            <ul className="mt-1 space-y-1">
+                                {sessions.map((session) => (
+                                    <li key={session._id}>
+                                        <p className="break-words text-base font-bold text-foreground">
+                                            {typeof session.orderId === 'object' && session.orderId
+                                                ? session.orderId.orderName
+                                                : 'Removed order'}
+                                        </p>
+                                        <p className="text-xs text-muted-foreground">
+                                            {session.imageCount} image(s) reserved
+                                        </p>
+                                    </li>
+                                ))}
+                            </ul>
                         </div>
                     </div>
 

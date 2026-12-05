@@ -81,8 +81,7 @@ import {
   Search,
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
-
-type ProductionMutationError = { data?: { message?: string } };
+import { getBanglaWorkflowError } from "@/lib/order-production-errors";
 
 /** Live elapsed + cumulative seconds for a session, ticked client-side. */
 function useLiveClock() {
@@ -199,55 +198,55 @@ export function FloorMonitor() {
   const handleFinish = async () => {
     if (!target) return;
     if (finishSteps.length === 0) {
-      toast.error("Select at least one completed step before saving");
+      toast.error("সেভ করার আগে শেষ করা কাজের অন্তত একটি ধাপ বেছে নিন।");
       return;
     }
     try {
-      const res = await adminFinish({
+      await adminFinish({
         sessionId: target._id,
         completedSteps: finishSteps,
         notes: finishNotes || undefined,
       }).unwrap();
-      toast.success(res.message || "Session force-finished");
+      toast.success("শেষ করা কাজের ধাপ জমা হয়েছে।");
       closeDialog();
     } catch (error) {
-      toast.error((error as ProductionMutationError)?.data?.message || "We could not submit this work. Refresh the page and try again.");
+      toast.error(getBanglaWorkflowError(error, "কাজটি জমা দেওয়া যায়নি। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।"));
     }
   };
 
   const handleReassign = async () => {
     if (!target || !reassignTo) {
-      toast.error("Choose the editor who should take over this work");
+      toast.error("কাজটির দায়িত্ব নেবেন এমন একজন এডিটর বেছে নিন।");
       return;
     }
     try {
-      const res = await reassign({
+      await reassign({
         sessionId: target._id,
         newStaffId: reassignTo,
         note: reassignNote || undefined,
       }).unwrap();
-      toast.success(res.message || "Session reassigned");
+      toast.success("ব্যাচটি অন্য এডিটরের কাছে হস্তান্তর করা হয়েছে।");
       closeDialog();
     } catch (error) {
-      toast.error((error as ProductionMutationError)?.data?.message || "We could not hand this work over. Refresh the page and try again.");
+      toast.error(getBanglaWorkflowError(error, "কাজটি অন্য এডিটরের কাছে হস্তান্তর করা যায়নি। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।"));
     }
   };
 
   const handleCancel = async () => {
     if (!target) return;
     try {
-      const res = await adminCancel({
+      await adminCancel({
         sessionId: target._id,
         reason: cancelReason || undefined,
       }).unwrap();
-      toast.success(res.message || "Session cancelled");
+      toast.success("ছবিগুলো ছেড়ে দেওয়া হয়েছে।");
       closeDialog();
     } catch (error) {
-      toast.error((error as ProductionMutationError)?.data?.message || "We could not release these images. Refresh the page and try again.");
+      toast.error(getBanglaWorkflowError(error, "ছবিগুলো ছেড়ে দেওয়া যায়নি। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।"));
     }
   };
 
-  type ViewTab = "working" | "not_working" | "all";
+  type ViewTab = "working" | "finished" | "not_working" | "all";
   const shifts = data?.data?.shifts || [];
   const selectedShiftValue =
     shiftChoice ?? "now";
@@ -275,27 +274,34 @@ export function FloorMonitor() {
   const matches = (...parts: (string | undefined | null)[]) =>
     !needle || parts.some((p) => p?.toLowerCase().includes(needle));
 
-  const workingRows = sessions.filter((s) =>
-    matches(
-      s.staff.name,
-      s.staff.staffId,
-      s.order.client?.name,
-      s.order.client?.clientId,
-      s.order.orderName,
-    ),
+  const matchesOrder = (session: ILiveWorkSession) =>
+    matches(session.order.orderName, session.order.client?.name, session.order.client?.clientId);
+  const workingRows = sessions.filter((session) =>
+    matches(session.staff.name, session.staff.staffId) || matchesOrder(session),
   );
   const idleRows = roster.filter(
     (r) => r.state === "not_working" && matches(r.name, r.employeeId),
   );
-  const allRows = roster.filter((r) => matches(r.name, r.employeeId));
-  const sessionById = new Map(sessions.map((x) => [x._id, x]));
+  const sessionById = new Map(sessions.map((session) => [session._id, session]));
+  const allRows = roster.map((editor) => ({
+    editor,
+    batches: editor.sessionIds
+      .map((id) => sessionById.get(id))
+      .filter((session): session is ILiveWorkSession => Boolean(session)),
+  })).filter(({ editor, batches }) =>
+    matches(editor.name, editor.employeeId) || batches.some(matchesOrder),
+  );
+  const recordedCount = roster.filter((editor) => editor.state === "finished").length;
+  const recordedRows = allRows.filter(({ editor }) => editor.state === "finished");
 
   const activeTotal =
     view === "working"
       ? workingRows.length
       : view === "not_working"
         ? idleRows.length
-        : allRows.length;
+        : view === "finished"
+          ? recordedRows.length
+          : allRows.length;
   const safePage = Math.min(page, Math.max(1, Math.ceil(activeTotal / limit)));
   const from = (safePage - 1) * limit;
   const to = safePage * limit;
@@ -376,9 +382,9 @@ export function FloorMonitor() {
 
   if (isError) {
     return (
-      <div role="alert" className="flex items-center gap-3">
-        <p>Team activity could not load.</p>
-        <Button variant="outline" onClick={() => refetch()}>Retry</Button>
+      <div role="alert" lang="bn" className="flex items-center gap-3">
+        <p>টিমের কাজের তালিকা লোড করা যায়নি।</p>
+        <Button variant="outline" onClick={() => refetch()}>আবার চেষ্টা করুন</Button>
       </div>
     );
   }
@@ -467,6 +473,13 @@ export function FloorMonitor() {
                     {sessions.length}
                   </Badge>
                 </TabsTrigger>
+                <TabsTrigger value="finished" className="gap-2 px-4 py-2">
+                  <CheckCircle2 className="size-4" />
+                  Activity recorded
+                  <Badge variant="secondary" className="ml-1">
+                    {recordedCount}
+                  </Badge>
+                </TabsTrigger>
                 <TabsTrigger value="not_working" className="gap-2 px-4 py-2">
                   <UserX className="size-4" />
                   No activity
@@ -499,7 +512,8 @@ export function FloorMonitor() {
                   setSearch(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Editor, client or order…"
+                aria-label={view === "finished" || view === "not_working" ? "Find editor" : "Find editor, client or order"}
+                placeholder={view === "finished" || view === "not_working" ? "Editor name or ID…" : "Editor, client or order…"}
                 className="h-9 w-full max-w-xs bg-background/60"
               />
             </div>
@@ -717,91 +731,99 @@ export function FloorMonitor() {
                   </Table>
               </TabsContent>
 
-              {/* ---- All editors ---- */}
-              <TabsContent value="all" className="m-0">
-                <Table>
-                    <TableHeader className="bg-muted/40">
-                      <TableRow className="border-b-border/60 hover:bg-muted/40">
-                        <TableHead>Editor</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Working on</TableHead>
-                        <TableHead className="text-right">Pending</TableHead>
-                        <TableHead className="text-right">Editing submitted</TableHead>
-                        <TableHead className="text-right">QC approved</TableHead>
-                        <TableHead className="text-right">Time in shift</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {(isLoading || (isFetching && !data))
-                        ? skeletonRows(7)
-                        : allRows.length === 0
-                          ? emptyRow(
-                              7,
-                              "No editors found",
-                              "Try a different search.",
-                            )
-                          : allRows.slice(from, to).map((e) => {
-                              const mine = e.sessionIds
-                                .map((id) => sessionById.get(id))
-                                .filter(
-                                  (x): x is ILiveWorkSession => Boolean(x),
-                                );
-                              const first = mine[0];
-                              return (
-                                <TableRow
-                                  key={e.staffId}
-                                  className="transition-colors hover:bg-muted/20"
-                                >
-                                  <TableCell>
-                                    <EditorCell
-                                      name={e.name}
-                                      image={e.image}
-                                      employeeId={e.employeeId}
-                                    />
-                                  </TableCell>
-                                  <TableCell>
-                                    {stateBadge(e.state)}
-                                  </TableCell>
-                                  <TableCell>
-                                    {first ? (
-                                      <>
-                                        <div className="font-mono font-semibold">
-                                          {first.order.orderName}
-                                        </div>
-                                        <div className="text-[11px] text-muted-foreground">
-                                          {first.order.client?.name ||
-                                            first.order.client?.clientId ||
-                                            "No client"}
-                                          {mine.length > 1 &&
-                                            ` · +${mine.length - 1} more batch`}
-                                        </div>
-                                      </>
-                                    ) : (
-                                      <span className="text-muted-foreground">
-                                        —
-                                      </span>
-                                    )}
-                                  </TableCell>
-                                  <TableCell className="text-right font-mono">
-                                    {e.pendingImages}
-                                  </TableCell>
-                                  <TableCell className="text-right font-mono">
-                                    {e.submittedSteps} steps · {e.todayImages} images
-                                  </TableCell>
-                                  <TableCell className="text-right font-mono">
-                                    {e.approvedImages}
-                                  </TableCell>
-                                  <TableCell className="text-right font-mono">
-                                    {e.todaySeconds
-                                      ? fmtDuration(e.todaySeconds)
-                                      : "—"}
-                                  </TableCell>
-                                </TableRow>
-                              );
-                            })}
-                    </TableBody>
-                  </Table>
-              </TabsContent>
+              {(["all", "finished"] as const).map((tab) => {
+                const showLiveDetails = tab === "all";
+                const rows = showLiveDetails ? allRows : recordedRows;
+                const columns = showLiveDetails ? 7 : 4;
+
+                return (
+                  <TabsContent key={tab} value={tab} className="m-0">
+                    <Table>
+                      <TableHeader className="bg-muted/40">
+                        <TableRow className="border-b-border/60 hover:bg-muted/40">
+                          <TableHead>Editor</TableHead>
+                          {showLiveDetails && <>
+                            <TableHead>Status</TableHead>
+                            <TableHead>Working on</TableHead>
+                            <TableHead className="text-right">Pending</TableHead>
+                          </>}
+                          <TableHead className="text-right">Editing submitted</TableHead>
+                          <TableHead className="text-right">QC approved</TableHead>
+                          <TableHead className="text-right">Time in shift</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {(isLoading || (isFetching && !data))
+                          ? skeletonRows(columns)
+                          : rows.length === 0
+                            ? emptyRow(
+                                columns,
+                                !showLiveDetails && !needle ? "No activity recorded" : "No editors found",
+                                !showLiveDetails && !needle ? "No editors with recorded activity for this shift." : "Try a different search.",
+                              )
+                            : rows.slice(from, to).map(({ editor: e, batches }) => (
+                              <TableRow
+                                key={e.staffId}
+                                className="transition-colors hover:bg-muted/20"
+                              >
+                                <TableCell>
+                                  <EditorCell
+                                    name={e.name}
+                                    image={e.image}
+                                    employeeId={e.employeeId}
+                                  />
+                                </TableCell>
+                                {showLiveDetails && (
+                                  <>
+                                    <TableCell>
+                                      {stateBadge(e.state)}
+                                    </TableCell>
+                                    <TableCell>
+                                      {batches.length ? (
+                                        <ul className="space-y-2">
+                                          {batches.map((batch) => (
+                                            <li key={batch._id} className="space-y-1">
+                                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                                <span className="break-words font-mono font-semibold">
+                                                  {batch.order.orderName}
+                                                </span>
+                                                {stateBadge(batch.reviewReason ? "needs_review" : batch.isOnHold ? "on_hold" : "working")}
+                                              </div>
+                                              <div className="text-[11px] text-muted-foreground">
+                                                {batch.order.client?.name || batch.order.client?.clientId || "No client"}
+                                              </div>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      ) : (
+                                        <span className="text-muted-foreground">
+                                          —
+                                        </span>
+                                      )}
+                                    </TableCell>
+                                    <TableCell className="text-right font-mono">
+                                      {e.pendingImages}
+                                    </TableCell>
+                                  </>
+                                )}
+                                <TableCell className="text-right font-mono">
+                                  {e.submittedSteps} steps · {e.todayImages} images
+                                </TableCell>
+                                <TableCell className="text-right font-mono">
+                                  {e.approvedImages}
+                                </TableCell>
+                                <TableCell className="text-right font-mono">
+                                  {e.todaySeconds
+                                    ? fmtDuration(e.todaySeconds)
+                                    : "—"}
+                                </TableCell>
+                              </TableRow>
+                              ))}
+                      </TableBody>
+                    </Table>
+                  </TabsContent>
+                );
+              })}
             </div>
           </Tabs>
 
@@ -966,9 +988,9 @@ export function FloorMonitor() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Release this editor’s images?</AlertDialogTitle>
-            <AlertDialogDescription className="text-sm">
+            <AlertDialogDescription lang="bn" className="text-sm">
               {target
-                ? `${target.staff.name}'s ${target.imageCount}-image batch on ${target.order.orderName} will be unlocked. Their logged time is still recorded.`
+                ? `“${target.order.orderName}” অর্ডারে ${target.staff.name}-এর ব্যাচ থেকে ${target.imageCount.toLocaleString("bn-BD")}টি ছবি ছেড়ে দেওয়া হবে। রেকর্ড করা কাজের সময় সংরক্ষিত থাকবে।`
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

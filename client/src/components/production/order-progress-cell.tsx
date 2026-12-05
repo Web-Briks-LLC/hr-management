@@ -1,4 +1,5 @@
 import { Badge } from '@/components/ui/badge';
+import { STATUS_TONE_CLASSES } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 import type { ISanitizedProductionOrder } from '@/types/production.type';
 
@@ -12,17 +13,17 @@ const SEGMENTS = [
 ] as const;
 
 export const ORDER_STATUS_STYLE: Record<string, { label: string; className: string }> = {
-  pending: { label: 'Not started', className: 'border-border bg-muted text-muted-foreground' },
-  in_progress: { label: 'Being edited', className: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400' },
-  quality_check: { label: 'Quality check', className: 'border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-400' },
-  revision: { label: 'Sent back', className: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400' },
-  completed: { label: 'Completed', className: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' },
+  pending: { label: 'Not started', className: STATUS_TONE_CLASSES.neutral },
+  in_progress: { label: 'Being edited', className: STATUS_TONE_CLASSES.info },
+  quality_check: { label: 'Quality check', className: STATUS_TONE_CLASSES.review },
+  revision: { label: 'Sent back', className: STATUS_TONE_CLASSES.warning },
+  completed: { label: 'Completed', className: STATUS_TONE_CLASSES.success },
 };
 
 export function OrderStatusBadge({ status }: { status: string }) {
   const style = ORDER_STATUS_STYLE[status] || {
     label: status.replaceAll('_', ' '),
-    className: 'border-border bg-muted text-muted-foreground',
+    className: STATUS_TONE_CLASSES.neutral,
   };
   return (
     <Badge variant="outline" className={cn('whitespace-nowrap font-medium', style.className)}>
@@ -56,7 +57,7 @@ export function OrderProgressCell({
           </strong>{' '}
           of {total} images started
         </span>
-        <span className="font-medium text-emerald-600 dark:text-emerald-400">
+        <span className="font-medium text-status-success-foreground">
           {approvedPercent}% approved
         </span>
       </div>
@@ -79,7 +80,7 @@ export function OrderProgressCell({
             key={segment.key}
             className={cn(
               'flex items-center gap-1.5',
-              values[segment.key] === 0 && 'text-muted-foreground/70',
+              values[segment.key] === 0 && 'text-muted-foreground',
             )}
           >
             <span className={cn('size-2 shrink-0 rounded-full', segment.dot)} />

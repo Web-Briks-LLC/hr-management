@@ -51,14 +51,14 @@ const NotificationItem = ({ notification }: { notification: ApiNotification }) =
 
     const getTypeColor = (type: string) => {
         switch (type) {
-            case 'overtime': return 'text-orange-600';
-            case 'shift': return 'text-blue-600';
-            case 'leave': return 'text-green-600';
-            case 'attendance': return 'text-purple-600';
-            case 'announcement': return 'text-gray-600';
-            case 'earning': return 'text-emerald-600';
-            case 'production': return 'text-indigo-600';
-            default: return 'text-gray-600';
+            case 'overtime': return 'text-status-warning-foreground';
+            case 'shift': return 'text-status-info-foreground';
+            case 'leave': return 'text-status-success-foreground';
+            case 'attendance': return 'text-status-review-foreground';
+            case 'announcement': return 'text-foreground';
+            case 'earning': return 'text-status-success-foreground';
+            case 'production': return 'text-status-info-foreground';
+            default: return 'text-foreground';
         }
     };
 
@@ -75,7 +75,7 @@ const NotificationItem = ({ notification }: { notification: ApiNotification }) =
             onClick={handleClick}
             className={cn(
                 "p-3 hover:bg-accent cursor-pointer transition-colors border-b last:border-0",
-                !notification.isRead && "bg-blue-50 dark:bg-blue-950/20"
+                !notification.isRead && "bg-status-info/40"
             )}
         >
             <div className="flex items-start justify-between gap-2">
@@ -100,7 +100,7 @@ const NotificationItem = ({ notification }: { notification: ApiNotification }) =
                             {format(new Date(notification.createdAt), 'MMM dd, hh:mm aa')}
                         </span>
                         {notification.actionLabel && (
-                            <span className="text-xs text-blue-600 font-medium">
+                            <span className="text-xs text-status-info-foreground font-medium">
                                 {notification.actionLabel} →
                             </span>
                         )}

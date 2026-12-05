@@ -1239,7 +1239,7 @@ const getOrderImageStatus = async (
     search?: string
 ) => {
     const order = await OrderModel.findById(orderId)
-        .select('orderName clientId deadline imageQuantity requiredSteps instruction').populate('clientId', 'clientId')
+        .select('orderName clientId deadline imageQuantity requiredSteps instruction imageRegistryLocked').populate('clientId', 'clientId')
         .lean();
 
     if (!order) {
@@ -1292,6 +1292,7 @@ const getOrderImageStatus = async (
             clientId: order.clientId,
             deadline: order.deadline,
             imageQuantity: order.imageQuantity,
+            imageRegistryLocked: order.imageRegistryLocked,
             requiredSteps: order.requiredSteps || [],
             instruction: order.instruction,
         },
@@ -1315,6 +1316,14 @@ const getOrderImageStatus = async (
             ),
         },
     };
+};
+
+const hasActiveWorkOnOrder = async (staffId: Types.ObjectId, orderId: Types.ObjectId) => {
+    const active = await ProductionWorkSessionModel.findOne({ staffId, orderId, status: 'active' }).lean();
+    if (!active) return false;
+    if (!await holdExpiredProductionSession(active, new Date())) return true;
+    notifyProductionUpdate('production:session_paused', { sessionId: active._id, orderId });
+    return false;
 };
 
 /**
@@ -1342,20 +1351,8 @@ const startWorkSession = async (
         throw new Error('This order is closed, so no more images can be taken. Ask your Team Leader to reopen it if more work is needed.');
     }
 
-    // Check if staff already has an active work session
-    const existingActiveSession = await ProductionWorkSessionModel.findOne({
-        staffId: staff._id,
-        status: 'active',
-    }).lean();
-
-    if (existingActiveSession) {
-        if (!await holdExpiredProductionSession(existingActiveSession, new Date())) {
-            const activeOrder = await OrderModel.findById(existingActiveSession.orderId).select('orderName').lean();
-            throw new Error(
-                `You are already working on order "${activeOrder?.orderName || 'Order'}". Submit it, hold it, or release it before taking new images.`,
-            );
-        }
-        notifyProductionUpdate('production:session_paused', { sessionId: existingActiveSession._id });
+    if (await hasActiveWorkOnOrder(staff._id, order._id)) {
+        throw new Error('You already have an active batch on this order. Submit it, hold it, or release it before taking another batch on this order.');
     }
 
     const cleanImageNames = payload.imageNames;
@@ -1562,24 +1559,22 @@ const startWorkSession = async (
 };
 
 /**
- * Get current active work session for a staff user
+ * Get open work sessions for the current editor, active before held.
  */
-const getActiveWorkSession = async (userId: string) => {
+const getOpenWorkSessions = async (userId: string) => {
     await freezeInactiveWorkSessions();
     const staff = await StaffModel.findOne({ userId }).lean();
     if (!staff) {
-        return null;
+        return [];
     }
 
     await processProductionShiftTimers(staff._id);
 
-    // Primary session for the banner: the live `active` one if there is one,
-    // otherwise the oldest held session so the editor can still see/resume it.
-    const session = await ProductionWorkSessionModel.findOne({
+    return ProductionWorkSessionModel.find({
         staffId: staff._id,
         status: { $in: ['active', 'paused'] },
     })
-        .sort({ status: 1, startTime: 1 }) // 'active' sorts before 'paused'
+        .sort({ status: 1, startTime: 1, _id: 1 }) // 'active' sorts before 'paused'
         .populate({
             path: 'orderId',
             select: 'orderName deadline requiredSteps instruction notes priority imageQuantity status',
@@ -1589,8 +1584,6 @@ const getActiveWorkSession = async (userId: string) => {
             },
         })
         .lean();
-
-    return session;
 };
 
 /**
@@ -1707,20 +1700,8 @@ const resumeWorkSession = async (sessionId: string, userId: string) => {
     }
 
     await assertSessionOwnership(session);
-    const otherActive = await ProductionWorkSessionModel.findOne({
-        staffId: staff._id,
-        status: 'active',
-        _id: { $ne: session._id },
-    })
-        .populate('orderId', 'orderName')
-        .lean();
-
-    if (otherActive) {
-        throw new Error(
-            `You are already working on "${
-                (otherActive.orderId as any)?.orderName || 'another order'
-            }". Hold or submit that work before resuming this one.`
-        );
+    if (await hasActiveWorkOnOrder(staff._id, session.orderId)) {
+        throw new Error('You already have an active batch on this order. Hold or submit it before resuming this batch.');
     }
 
     const now = new Date();
@@ -2231,20 +2212,8 @@ const reassignWorkSession = async (
         throw new Error('This batch is already assigned to that editor. Choose a different editor.');
     }
 
-    const newStaffActive = await ProductionWorkSessionModel.findOne({
-        staffId: newStaff._id,
-        status: 'active',
-    })
-        .populate('orderId', 'orderName')
-        .lean();
-    if (newStaffActive) {
-        throw new Error(
-            `${
-                (newStaff.userId as any)?.name || 'That editor'
-            } already has an active session on "${
-                (newStaffActive.orderId as any)?.orderName || 'another order'
-            }". They must hold or finish it first.`
-        );
+    if (await hasActiveWorkOnOrder(newStaff._id, oldSession.orderId)) {
+        throw new Error('The selected editor already has an active batch on this order. They must hold or finish it before taking this batch.');
     }
 
     const now = new Date();
@@ -3417,7 +3386,7 @@ const productionService = {
     getSanitizedActiveOrders,
     getOrderImageStatus,
     startWorkSession: productionMutation('taken', startWorkSession),
-    getActiveWorkSession,
+    getOpenWorkSessions,
     getHeldWorkSessions,
     pauseWorkSession: productionMutation('held', pauseWorkSession),
     resumeWorkSession: productionMutation('resumed', resumeWorkSession),
